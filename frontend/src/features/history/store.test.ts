@@ -12,6 +12,7 @@ function entry(id: string, savedAt: number): HistoryEntry {
       end_date: '2026-10-30',
       crop_category: 'cereals_c3_temperate',
       grid_size: 50,
+      include_crop_type: true,
     },
     response: { type: 'FeatureCollection', features: [] },
   };

@@ -38,7 +38,7 @@ describe('SUPPORTED_CROPS drift check against app/models/requests.py', () => {
   const python = parseRequestsPy(readPython());
 
   it('parsed something (guards against a vacuous pass)', () => {
-    expect(python.categories.length).toBe(12);
+    expect(python.categories.length).toBe(13);
     expect(python.crops.length).toBeGreaterThan(70);
   });
 

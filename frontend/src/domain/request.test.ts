@@ -83,7 +83,12 @@ describe('buildAnalysisRequest', () => {
       end_date: '2026-10-31',
       crop_category: 'cereals_c3_temperate',
       grid_size: 50,
+      include_crop_type: true,
     });
+  });
+
+  it('asks for the crop-type prediction on every analysis', () => {
+    expect(buildAnalysisRequest(inputs()).include_crop_type).toBe(true);
   });
 
   it('sends the index method only when it is not standard', () => {
@@ -123,6 +128,7 @@ describe('inputsHash', () => {
   it('is the same regardless of object key order', () => {
     const request = buildAnalysisRequest(inputs());
     const reordered = {
+      include_crop_type: request.include_crop_type,
       grid_size: request.grid_size,
       crop_category: request.crop_category,
       end_date: request.end_date,

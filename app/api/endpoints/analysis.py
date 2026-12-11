@@ -17,6 +17,7 @@ from app.models.responses import (
     GridAnalysisFeature,
     GridAnalysisProperties,
     CPIScores,
+    CropTypeInfo,
     HistoryInfo,
     ImageLayer,
     ImageryInfo,
@@ -76,6 +77,8 @@ class AnalysisExtras:
     radar: RadarInfo | None = None
     history: HistoryInfo | None = None
     terrain: TerrainInfo | None = None
+    crop_type: CropTypeInfo | None = None
+    crop_type_reason: str | None = None
 
 
 def new_data_parts_enabled() -> bool:
@@ -97,26 +100,84 @@ async def _soft(awaitable: Any, *, label: str) -> Any:
         return None
 
 
+async def _crop_type_info(farm_geo_df: Any, request: FarmAnalysisRequest) -> CropTypeInfo:
+    """Predict which crop is on the field.
+
+    The season extraction blocks on network and raster work, so it runs in a worker thread and
+    the event loop stays free for the other extras.
+    """
+
+    from app.services.crop_type_features import build_field_table, resolve_season_window
+    from app.services.crop_type_service import predict_crop_type
+
+    try:
+        from app.services.ndvi_history_service import field_key_for
+
+        field_key = field_key_for(farm_geo_df)
+    except Exception:  # noqa: BLE001 - field_key is optional metadata, never a reason to fail
+        field_key = None
+
+    window = resolve_season_window(request.end_date)
+    table = await asyncio.to_thread(build_field_table, farm_geo_df, window)
+    return predict_crop_type(
+        table,
+        season_window_start=window.start,
+        season_window_end=window.end,
+        field_key=field_key,
+    )
+
+
+async def _soft_with_reason(awaitable: Any, *, label: str) -> tuple[Any, str | None]:
+    """Like _soft, and also says why the part failed, so the response can explain the gap."""
+
+    try:
+        return await awaitable, None
+    except Exception as exc:  # noqa: BLE001 - a missing extra must never sink the analysis
+        logger.warning("analysis_extra_failed", extra={"part": label, "error": str(exc)})
+        return None, str(exc)[:300]
+
+
 async def collect_analysis_extras(
     *,
     grid_geo_df: Any,
+    farm_geo_df: Any,
     request: FarmAnalysisRequest,
     imagery: ImageryInfo | None,
     metrics_by_grid: Mapping[int, Mapping[str, float]],
 ) -> AnalysisExtras:
     """
-    Run the radar soil moisture, picture layers, terrain and NDVI anomaly in parallel.
+    Run the radar soil moisture, picture layers, terrain, NDVI anomaly and — when asked — the
+    crop-type prediction, in parallel.
 
-    Imports are local so this module still loads while a part is unavailable, and so the Earth Engine
-    provider never touches them.
+    Imports are local so this module still loads while a part is unavailable, and so the Earth
+    Engine provider never touches them.
     """
 
     extras = AnalysisExtras()
+
+    # Crop type does not depend on the satellite provider: its own extraction always uses Earth
+    # Engine, so it works whether the analysis runs on the Planetary Computer or on GEE.
+    crop_task: asyncio.Task | None = None
+    if request.include_crop_type:
+        from app.services.crop_type_service import model_available
+
+        if model_available():
+            crop_task = asyncio.ensure_future(
+                _soft_with_reason(_crop_type_info(farm_geo_df, request), label="crop_type")
+            )
+        else:
+            extras.crop_type_reason = (
+                "The crop-type model is not available (check CROP_TYPE_ENABLED and "
+                "CROP_TYPE_MODEL_DIR)."
+            )
+
     if not new_data_parts_enabled():
         extras.radar = RadarInfo(
             confidence="unavailable",
             reasons=["Radar soil moisture and the picture layers need the Planetary Computer data source."],
         )
+        if crop_task is not None:
+            extras.crop_type, extras.crop_type_reason = await crop_task
         return extras
 
     from app.services.layers import fetch_rgb_layers
@@ -166,6 +227,10 @@ async def collect_analysis_extras(
         extras.terrain = terrain.info
     if anomaly is not None:
         extras.history = anomaly.info
+    if crop_task is not None:
+        extras.crop_type, extras.crop_type_reason = await crop_task
+        if extras.crop_type is None and extras.crop_type_reason is None:
+            extras.crop_type_reason = "Crop type could not be computed for this field."
     return extras
 
 
@@ -462,6 +527,7 @@ async def analyze_farm(
     # before scoring, so RSM (the only one in a score) reaches the Water and drought score.
     extras = await collect_analysis_extras(
         grid_geo_df=grid_geo_df,
+        farm_geo_df=farm_geo_df,
         request=request,
         imagery=imagery,
         metrics_by_grid=gee_metrics_by_grid,
@@ -529,6 +595,8 @@ async def analyze_farm(
         radar=extras.radar,
         history=extras.history,
         terrain=extras.terrain,
+        crop_type=extras.crop_type,
+        crop_type_reason=extras.crop_type_reason,
     )
 
 

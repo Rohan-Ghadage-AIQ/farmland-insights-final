@@ -12,7 +12,7 @@ import {
   toLayerSpec,
   usePaletteMode,
 } from '@/features/map';
-import { ResultsPanel, type ReportSource, type ResultsStatus } from '@/features/results';
+import { ResultsPanel, CropTypeCard, type ReportSource, type ResultsStatus } from '@/features/results';
 import { useTheme } from '../theme';
 import { buildLegendInput } from './layer-display';
 import { useWorkspace } from './WorkspaceContext';
@@ -181,6 +181,8 @@ export function InspectorSlot() {
         {...(exportMapPng === undefined ? {} : { exportMapPng })}
         report={report}
       />
+
+      {response === undefined ? null : <CropTypeCard cropType={response.crop_type} />}
 
       {response === undefined ? null : <AnalysisNotes response={response} farm={farm} />}
 

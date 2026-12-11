@@ -9,6 +9,7 @@ import {
   type ReportLegend,
 } from './report';
 import { makeCell } from './test-support';
+import type { CropTypeInput } from './report-html';
 
 const GENERATED = new Date('2024-02-16T09:30:00Z');
 
@@ -18,6 +19,7 @@ const REQUEST: FarmAnalysisRequest = {
   end_date: '2024-02-15',
   crop_category: 'cereals_c3_temperate',
   grid_size: 50,
+  include_crop_type: true,
 };
 
 const FARM: FarmFeatureCollection = {
@@ -508,5 +510,66 @@ describe('Farmonaut-compatible method', () => {
 
     expect(html).not.toContain('Farmonaut-compatible');
     expect(html).not.toContain('top-of-atmosphere');
+  });
+});
+
+describe('crop type section', () => {
+  const cropType: CropTypeInput = {
+    predicted_crop: 'Wheat',
+    predicted_crop_category: 'cereals_c3_temperate',
+    confidence: 0.873,
+    probabilities: [
+      { crop: 'Wheat', crop_category: 'cereals_c3_temperate', probability: 0.873 },
+      { crop: 'Barley', crop_category: 'cereals_c3_temperate', probability: 0.102 },
+      { crop: 'Chickpeas', crop_category: 'legumes_cool_season', probability: 0.015 },
+      { crop: 'Mustard', crop_category: 'oilseeds_cool', probability: 0.008 },
+    ],
+    season_window_start: '2024-10-01',
+    season_window_end: '2025-04-30',
+    notes: ['Crop type is a model estimate, not a measurement.'],
+  };
+
+  it('shows the predicted crop, its category, confidence as a percentage, the season and a note', () => {
+    const html = buildHtmlReport({ cells: CELLS, cropType, generatedAt: GENERATED });
+    const section = pageOf(html, 'crop-type');
+
+    expect(section).toContain('Crop type');
+    expect(section).toContain('<span class="big">Wheat</span>');
+    expect(section).toContain('Cereals (C3, temperate)');
+    expect(section).toContain('87.3%');
+    expect(section).toContain('2024-10-01 to 2025-04-30');
+    expect(section).toContain('Crop type is a model estimate, not a measurement.');
+  });
+
+  it('formats confidence and the top three alternatives to one decimal, never a raw float', () => {
+    const html = buildHtmlReport({ cells: CELLS, cropType, generatedAt: GENERATED });
+    const section = pageOf(html, 'crop-type');
+
+    expect(section).toContain('Barley');
+    expect(section).toContain('10.2%');
+    expect(section).toContain('Chickpeas');
+    expect(section).toContain('1.5%');
+    expect(section).toContain('Mustard');
+    expect(section).toContain('0.8%');
+    expect(section).not.toContain('0.873');
+  });
+
+  it('shows the reason instead of silently dropping the section when the prediction is missing', () => {
+    const html = buildHtmlReport({
+      cells: CELLS,
+      cropType: null,
+      cropTypeReason: 'No Rabi-season satellite data for this field.',
+      generatedAt: GENERATED,
+    });
+    const section = pageOf(html, 'crop-type');
+
+    expect(section).toContain('Crop type could not be produced');
+    expect(section).toContain('No Rabi-season satellite data for this field.');
+  });
+
+  it('leaves the section out when there is no prediction and no reason', () => {
+    const html = buildHtmlReport({ cells: CELLS, cropType: null, generatedAt: GENERATED });
+
+    expect(html).not.toContain('id="crop-type"');
   });
 });

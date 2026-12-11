@@ -151,6 +151,8 @@ export function ExportControls({
     radar: response.radar,
     history: response.history,
     terrain: response.terrain,
+    cropType: response.crop_type,
+    cropTypeReason: response.crop_type_reason,
     forecast,
     paletteMode,
     generatedAt,

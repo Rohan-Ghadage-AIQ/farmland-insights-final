@@ -118,6 +118,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/crop-type": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Classify Crop Type
+         * @description Classify the crop on a field boundary.
+         *
+         *     Returns the predicted crop, its advisory category, the probability of every class and
+         *     a confidence. Predictions are based on the Rabi season window that contains
+         *     ``end_date`` (default: today).
+         */
+        post: operations["classify_crop_type_api_v1_crop_type_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/forecast": {
         parameters: {
             query?: never;
@@ -235,7 +259,91 @@ export interface components {
          * CropCategory
          * @enum {string}
          */
-        CropCategory: "cereals_c3_temperate" | "cereals_c4_tropical" | "fruits_orchard" | "fruits_tropical" | "legumes_cool_season" | "legumes_warm_season" | "oilseeds_cool" | "oilseeds_warm" | "tubers_temperate" | "tubers_tropical" | "vegetables_cool" | "vegetables_warm";
+        CropCategory: "cereals_c3_temperate" | "cereals_c4_tropical" | "fibre_cash_crops" | "fruits_orchard" | "fruits_tropical" | "legumes_cool_season" | "legumes_warm_season" | "oilseeds_cool" | "oilseeds_warm" | "tubers_temperate" | "tubers_tropical" | "vegetables_cool" | "vegetables_warm";
+        /**
+         * CropProbability
+         * @description One crop class and the model's probability for it.
+         */
+        CropProbability: {
+            /**
+             * Crop
+             * @description Model class name, for example 'Onion'.
+             */
+            crop: string;
+            /** @description Mapped advisory category; null for the model's 'Other' class. */
+            crop_category?: components["schemas"]["CropCategory"] | null;
+            /** Probability */
+            probability: number;
+        };
+        /**
+         * CropTypeInfo
+         * @description The crop-type model's answer for one field.
+         */
+        CropTypeInfo: {
+            /**
+             * Predicted Crop
+             * @description Most likely crop class, for example 'Wheat'.
+             */
+            predicted_crop: string;
+            /** @description Advisory category of the predicted crop; null for 'Other'. */
+            predicted_crop_category?: components["schemas"]["CropCategory"] | null;
+            /**
+             * Confidence
+             * @description Probability of the predicted crop.
+             */
+            confidence: number;
+            /**
+             * Probabilities
+             * @description All classes, highest probability first.
+             */
+            probabilities?: components["schemas"]["CropProbability"][];
+            /**
+             * Season Window Start
+             * Format: date
+             * @description First day of the season the model read.
+             */
+            season_window_start: string;
+            /**
+             * Season Window End
+             * Format: date
+             * @description Last day of the season the model read.
+             */
+            season_window_end: string;
+            /** Model Version */
+            model_version: string;
+            /**
+             * Field Key
+             * @description Stable id of the field geometry.
+             */
+            field_key?: string | null;
+            /** Notes */
+            notes?: string[];
+            /** Reasons */
+            reasons?: string[];
+        };
+        /**
+         * CropTypeRequest
+         * @description Which crop is growing on this field, from the field's satellite time series.
+         */
+        CropTypeRequest: {
+            farm_geojson: components["schemas"]["FarmFeatureCollection"];
+            /**
+             * End Date
+             * @description A day inside the season to classify. Default: today. The model reads the Rabi window (1 September to 30 April) that contains this day; the answer echoes the window actually used.
+             */
+            end_date?: string | null;
+            /**
+             * Season
+             * @description Season preset. 'auto' and 'rabi' both use the Rabi window (1 Sep - 30 Apr), the only season the current model was trained on.
+             * @default auto
+             * @enum {string}
+             */
+            season: "auto" | "rabi";
+        };
+        /** CropTypeResponse */
+        CropTypeResponse: {
+            crop_type: components["schemas"]["CropTypeInfo"];
+        };
         /** FarmAnalysisRequest */
         FarmAnalysisRequest: {
             farm_geojson: components["schemas"]["FarmFeatureCollection"];
@@ -261,6 +369,12 @@ export interface components {
              * @default 50
              */
             grid_size: number;
+            /**
+             * Include Crop Type
+             * @description Also predict which crop is growing on the field (XGBoost, Rabi season). Off by default because the first request for a new field reads a whole season of satellite data and can take minutes; repeats of the same field and season are cached.
+             * @default false
+             */
+            include_crop_type: boolean;
             /**
              * Index Mode
              * @description How the Sentinel-2 (optical) indices are computed. 'standard' (also when omitted or null) uses L2A surface reflectance and the textbook SAVI. 'farmonaut' reproduces the Farmonaut reports: L1C top-of-atmosphere reflectance, SAVI on 0-10 000 values (about 1.5 x NDVI) and area-weighted cell means over every touching pixel. Radar, land surface temperature and weather are the same in both.
@@ -370,6 +484,9 @@ export interface components {
             radar?: components["schemas"]["RadarInfo"] | null;
             history?: components["schemas"]["HistoryInfo"] | null;
             terrain?: components["schemas"]["TerrainInfo"] | null;
+            crop_type?: components["schemas"]["CropTypeInfo"] | null;
+            /** Crop Type Reason */
+            crop_type_reason?: string | null;
         };
         /** FarmFeature */
         FarmFeature: {
@@ -509,7 +626,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "queued" | "building" | "ready";
+            status: "queued" | "building" | "ready" | "unavailable";
             /**
              * Message
              * @default
@@ -1044,6 +1161,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FarmAnalysisResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    classify_crop_type_api_v1_crop_type_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CropTypeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CropTypeResponse"];
                 };
             };
             /** @description Validation Error */

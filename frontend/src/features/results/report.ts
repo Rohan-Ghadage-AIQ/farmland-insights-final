@@ -38,6 +38,7 @@ import {
   escapeHtml,
   safeDate,
   safeMapImage,
+  type CropTypeInput,
   type HistoryInput,
   type LayerInput,
   type RadarInput,
@@ -107,6 +108,10 @@ export interface ReportInput {
   readonly history?: HistoryInput | null | undefined;
   /** Whether per-cell terrain numbers are given (the analysis response's `terrain`). */
   readonly terrain?: TerrainInput | null | undefined;
+  /** The crop-type prediction (the analysis response's `crop_type`). Omitted: no crop type. */
+  readonly cropType?: CropTypeInput | null | undefined;
+  /** Why `crop_type` is null, when the request asked for it. Shown when the prediction is absent. */
+  readonly cropTypeReason?: string | null | undefined;
   /** The 7-day forecast and past 5 days from `POST /forecast`; the weather page is left out without it. */
   readonly forecast?: ForecastResponse | null | undefined;
   /** Colours of every colour-scale map; `standard` when omitted. */
@@ -833,6 +838,84 @@ function notesHtml(keys: readonly string[], hasMap: boolean, hasTerrain: boolean
 }
 
 // ---------------------------------------------------------------------------------------------
+// Crop type
+// ---------------------------------------------------------------------------------------------
+
+export const CROP_TYPE_PAGE_ID = 'crop-type';
+
+/** A probability (0..1) as "49.3%", never a raw float like 0.4930000001. */
+function pct1(value: number): string {
+  return `${formatNumber(value * 100, 1)}%`;
+}
+
+/** The advisory-category label for a crop type; the model's 'Other' class has no category. */
+function cropTypeCategory(value: CropTypeInput['predicted_crop_category']): string {
+  return value == null ? 'Other' : cropCategoryLabel(value);
+}
+
+/**
+ * The "Crop type" section: what the model predicts is growing, its confidence, the season it read,
+ * the runner-up candidates and the notes. When the prediction is missing but a reason was given,
+ * the section still appears with that reason instead of being silently dropped.
+ */
+function cropTypeSection(
+  cropType: CropTypeInput | null | undefined,
+  cropTypeReason: string | null | undefined,
+): string | null {
+  if (cropType == null) {
+    const reason = cropTypeReason ?? '';
+    if (reason === '') return null;
+    return (
+      `<h2 class="band" id="${CROP_TYPE_PAGE_ID}">Crop type${ARCS}</h2>` +
+      `<div class="empty"><b>Crop type could not be produced</b>${escapeHtml(reason)}</div>`
+    );
+  }
+
+  const start = safeDate(cropType.season_window_start);
+  const end = safeDate(cropType.season_window_end);
+  const seasonWindow = start !== null && end !== null ? `${start} to ${end}` : NO_VALUE;
+
+  const rows: [string, string][] = [
+    ['Advisory category', cropTypeCategory(cropType.predicted_crop_category)],
+    ['Season window', seasonWindow],
+    ['Confidence', pct1(cropType.confidence)],
+  ];
+
+  const alternatives = (cropType.probabilities ?? []).slice(1, 4);
+  const alternativesBody =
+    alternatives.length === 0
+      ? '<p class="muted">No further classes were reported.</p>'
+      : `<table><tbody>${alternatives
+          .map(
+            (entry) =>
+              `<tr><td>${escapeHtml(entry.crop)}</td><td class="num">${escapeHtml(pct1(entry.probability))}</td></tr>`,
+          )
+          .join('')}</tbody></table>`;
+
+  const notes = cropType.notes ?? [];
+  const notesBody =
+    notes.length === 0
+      ? ''
+      : `<div class="background" style="margin-top:12px"><p class="eyebrow">Notes</p><ul class="notes">${notes
+          .map((note) => `<li>${escapeHtml(note)}</li>`)
+          .join('')}</ul></div>`;
+
+  return (
+    `<h2 class="band" id="${CROP_TYPE_PAGE_ID}">Crop type${ARCS}</h2>` +
+    '<p class="lead">Which crop the model reads from the field’s satellite time series, how sure it is, the season it used, and the next most likely crops.</p>' +
+    `<div class="row2"><div class="card value-card"><p class="eyebrow">Predicted crop</p>` +
+    `<span class="big">${escapeHtml(cropType.predicted_crop)}</span>` +
+    `<span class="muted">${escapeHtml(cropTypeCategory(cropType.predicted_crop_category))} · ${escapeHtml(pct1(cropType.confidence))} confidence</span>` +
+    '</div>' +
+    '<div class="card soft"><p class="eyebrow">About this answer</p>' +
+    `<table><tbody>${rows.map(([label, value]) => `<tr><td class="muted">${escapeHtml(label)}</td><td class="num strong">${escapeHtml(value)}</td></tr>`).join('')}</tbody></table>` +
+    '</div></div>' +
+    `<div class="card soft" style="margin-top:12px"><p class="eyebrow">Next most likely</p>${alternativesBody}</div>` +
+    notesBody
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
 // Cover
 // ---------------------------------------------------------------------------------------------
 
@@ -1016,6 +1099,11 @@ export function buildHtmlReport(input: ReportInput): string {
     titleOf.set(id, title);
   };
 
+  addExtra(
+    CROP_TYPE_PAGE_ID,
+    'Crop type',
+    cropTypeSection(input.cropType, input.cropTypeReason),
+  );
   addExtra(PICTURES_PAGE_ID, 'Satellite pictures', picturesBody(input.layers));
 
   const groupStart = new Map<string, number>();
@@ -1065,6 +1153,7 @@ export function buildHtmlReport(input: ReportInput): string {
         ...(hasMap ? [{ title: 'Field map', id: 'map', page: numberOf('summary') }] : []),
       ],
     },
+    ...extra(CROP_TYPE_PAGE_ID),
     ...extra(PICTURES_PAGE_ID),
     ...REPORT_INDEX_GROUPS.flatMap((group): TocEntry[] => {
       const indices = groupIndices.get(group.id) ?? [];

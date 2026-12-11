@@ -177,6 +177,7 @@ export const REQUEST: FarmAnalysisRequest = {
   end_date: '2026-11-30',
   crop_category: 'cereals_c3_temperate',
   grid_size: 50,
+  include_crop_type: true,
 };
 
 export function inputOf(

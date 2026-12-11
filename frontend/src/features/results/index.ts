@@ -25,6 +25,7 @@ export {
 export { buildSummaryReport, summaryReportFilename } from './summary-report';
 export { AdvisoryList, type AdvisoryListProps } from './AdvisoryList';
 export { DisclosureSection, type DisclosureSectionProps } from './DisclosureSection';
+export { CropTypeCard, type CropTypeCardProps } from './CropTypeCard';
 export { RatingBadge, type RatingBadgeProps } from './RatingBadge';
 export { BAND_SYMBOL, BAND_WORD, bandOf, bandOfRating, bandTone, type ScoreBand } from './ratings';
 export { summarizeFarm, priorityOf, type FarmSummary, type FarmStatus } from './summary';

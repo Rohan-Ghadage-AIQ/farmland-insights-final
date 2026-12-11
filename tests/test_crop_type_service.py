@@ -67,7 +67,18 @@ def test_predict_contract() -> None:
     assert info.reasons == []
 
 
-def test_mapping_covers_all_classes() -> None:
+def test_an_unfinished_season_is_flagged() -> None:
+    """A window that runs past today is partly extrapolated, and the notes say so."""
+
+    start, _end = training_season_window()
+    future_end = date(date.today().year + 1, 4, 30)
+    info = predict_crop_type(
+        _field_table(),
+        season_window_start=start,
+        season_window_end=future_end,
+    )
+
+    assert any("still in progress" in note for note in info.notes)
     classes = load_bundle().metadata["classes"]
     for crop in classes:
         assert crop in MODEL_CLASS_TO_CATEGORY or crop == "Other"

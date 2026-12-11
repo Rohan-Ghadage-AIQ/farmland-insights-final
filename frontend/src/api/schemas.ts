@@ -124,6 +124,46 @@ export const terrainInfoSchema = z.object({
   note: z.string().nullable().default(null),
 });
 
+/** The crop category keys, including the model's `fibre_cash_crops` (crop-type responses only). */
+const CROP_CATEGORY_VALUES = [
+  'cereals_c3_temperate',
+  'cereals_c4_tropical',
+  'fibre_cash_crops',
+  'fruits_orchard',
+  'fruits_tropical',
+  'legumes_cool_season',
+  'legumes_warm_season',
+  'oilseeds_cool',
+  'oilseeds_warm',
+  'tubers_temperate',
+  'tubers_tropical',
+  'vegetables_cool',
+  'vegetables_warm',
+] as const;
+
+/** One crop class and the model's probability for it. */
+export const cropProbabilitySchema = z.object({
+  crop: z.string(),
+  /** Null for the model's 'Other' class. */
+  crop_category: z.enum(CROP_CATEGORY_VALUES).nullable().default(null),
+  probability: z.number(),
+});
+
+/** The crop-type model's answer for one field. */
+export const cropTypeInfoSchema = z.object({
+  predicted_crop: z.string(),
+  /** Advisory category of the predicted crop; null for 'Other'. */
+  predicted_crop_category: z.enum(CROP_CATEGORY_VALUES).nullable().default(null),
+  confidence: z.number(),
+  probabilities: z.array(cropProbabilitySchema).default([]),
+  season_window_start: isoDateSchema,
+  season_window_end: isoDateSchema,
+  model_version: z.string(),
+  field_key: z.string().nullable().default(null),
+  notes: z.array(z.string()).default([]),
+  reasons: z.array(z.string()).default([]),
+});
+
 export const analysisResponseSchema = z.object({
   type: z.literal('FeatureCollection'),
   features: z.array(gridFeatureSchema).min(1),
@@ -135,6 +175,8 @@ export const analysisResponseSchema = z.object({
   radar: radarInfoSchema.nullable().default(null),
   history: historyInfoSchema.nullable().default(null),
   terrain: terrainInfoSchema.nullable().default(null),
+  crop_type: cropTypeInfoSchema.nullable().default(null),
+  crop_type_reason: z.string().nullable().default(null),
 });
 
 /** One day of weather, forecast or observed. */
@@ -214,6 +256,8 @@ export type ImageLayer = z.output<typeof imageLayerSchema>;
 export type RadarInfo = z.output<typeof radarInfoSchema>;
 export type HistoryInfo = z.output<typeof historyInfoSchema>;
 export type TerrainInfo = z.output<typeof terrainInfoSchema>;
+export type CropProbability = z.output<typeof cropProbabilitySchema>;
+export type CropTypeInfo = z.output<typeof cropTypeInfoSchema>;
 export type WeatherDay = z.output<typeof weatherDaySchema>;
 export type SprayWindow = z.output<typeof sprayWindowSchema>;
 export type ForecastAdvice = z.output<typeof forecastAdviceSchema>;

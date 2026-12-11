@@ -20,6 +20,7 @@ export const REQUEST: FarmAnalysisRequest = {
   end_date: '2024-02-15',
   crop_category: 'cereals_c3_temperate',
   grid_size: 100,
+  include_crop_type: true,
 };
 
 /** One cell's metrics; a key set to `undefined` is left out (that cell has no value for it). */

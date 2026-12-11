@@ -12,8 +12,8 @@ import {
 } from './crops';
 
 describe('crop catalogue', () => {
-  it('has the 12 category keys, each with a display label', () => {
-    expect(CROP_CATEGORY_KEYS).toHaveLength(12);
+  it('has the 13 category keys, each with a display label', () => {
+    expect(CROP_CATEGORY_KEYS).toHaveLength(13);
     for (const key of CROP_CATEGORY_KEYS) {
       expect(CROP_CATEGORY_LABELS[key].length).toBeGreaterThan(0);
       expect(cropCategoryLabel(key)).toBe(CROP_CATEGORY_LABELS[key]);
@@ -21,8 +21,8 @@ describe('crop catalogue', () => {
     expect(cropCategoryLabel('cereals_c3_temperate')).toBe('Cereals (C3, temperate)');
   });
 
-  it('mirrors 82 supported crops, all in a known category with unique English names', () => {
-    expect(SUPPORTED_CROPS).toHaveLength(82);
+  it('mirrors 83 supported crops, all in a known category with unique English names', () => {
+    expect(SUPPORTED_CROPS).toHaveLength(83);
     const names = new Set<string>();
     for (const crop of SUPPORTED_CROPS) {
       expect(CROP_CATEGORY_KEYS).toContain(crop.category);

@@ -22,8 +22,8 @@ Done in this pass:
       `app/services/crop_type_features.py` (polygon -> feature table, GEE vertical slice, cache).
 - [x] Tests: service contract, feature adapter (offline), endpoint (mocked extraction).
 - [ ] STAC extraction adapter + feature-parity report (Phase 2b).
-- [ ] `include_crop_type` on `/analyze` (Phase 4).
-- [ ] Frontend card + reports (Phase 5).
+- [x] `include_crop_type` on `/analyze` (Phase 4).
+- [x] Frontend card + report section (Phase 5).
 - [ ] Feedback loop / retraining labels (Phase 7).
 
 Known limits: the served model was trained on Rabi 2022-23 GEE features in Maharashtra; the GEE
@@ -317,20 +317,23 @@ New script `scripts/validate_crop_type_parity.py`:
 - [x] Tests: endpoint with a monkeypatched feature builder (no network), requested-window echo, unavailable-model 400, auth required.
 - [x] `openapi.json` picks up the new route and example automatically.
 
-### Phase 4 - Wire into `/analyze` (1 day)
+### Phase 4 - Wire into `/analyze` (1 day) - **DONE**
 
-- [ ] Add `include_crop_type: bool = False` to `FarmAnalysisRequest`. (`CropTypeInfo | None` is already on `FarmAnalysisResponse`.)
-- [ ] Add it to `AnalysisExtras` and `collect_analysis_extras()` via `asyncio.gather` + `_soft` (only when the flag is set and the bundle is available).
-- [ ] Keep the default off so existing latency is unchanged.
-- Acceptance: an `/analyze` call with the flag returns `crop_type`; without it the response is byte-identical to today.
+- [x] `include_crop_type: bool = False` on `FarmAnalysisRequest`; `crop_type: CropTypeInfo | None` plus `crop_type_reason: str | None` on `FarmAnalysisResponse`.
+- [x] Collected in `collect_analysis_extras()` alongside the other parts; the blocking extraction runs in `asyncio.to_thread`, and any failure is soft (the analysis still returns, with `crop_type_reason`).
+- [x] Works on either satellite provider, because the crop extraction always uses Earth Engine.
+- [x] Default off, so existing latency is unchanged. Tests cover off-by-default, on-request, GEE provider, and failure.
 
-### Phase 5 - Frontend + reports (1-2 days)
+### Phase 5 - Frontend + reports (1-2 days) - **DONE (prototype)**
 
-- [ ] Regenerate `frontend/openapi.json` and the generated types (`frontend/src/api/generated/openapi.d.ts`).
-- [ ] Add the "Crop type" card to the results/inspector panel (`frontend/src/app/workspace/`) showing the predicted crop, confidence, top-3 probabilities and the notes.
-- [ ] Offer "Use this crop category" which sets the Setup panel's `crop_category` (suggestion, not silent override).
-- [ ] Add a section to the summary and full HTML reports.
-- Acceptance: UI renders a prediction, the button changes the category, report contains it, frontend tests pass.
+- [x] Regenerated `frontend/openapi.json` and the generated types (`frontend/src/api/generated/openapi.d.ts`).
+- [x] The API client validates `crop_type` / `crop_type_reason` (`src/api/schemas.ts`); without them the parser would strip the fields.
+- [x] `buildAnalysisRequest` always sends `include_crop_type: true`; the analyze timeout is 600 s to allow a cold season extraction.
+- [x] The "Crop type" card in the results/inspector panel shows the predicted crop, confidence and the next most likely crop; it renders nothing when there is no prediction.
+- [x] The HTML report has a "Crop type" page: predicted crop, advisory category, season window, confidence, the next three candidates and the model notes; when the prediction is missing it shows the reason instead of dropping the page.
+- [x] Frontend tests cover the schema, the request flag, the card, and the report section (full suite 2501 passing).
+- [ ] "Use this crop category" button that sets the Setup panel's `crop_category` (deferred: the category stays a suggestion for now).
+- Acceptance: UI renders a prediction and the report contains it — met. The category-setting button is not part of the prototype.
 
 ### Phase 6 - Deployment + config (0.5 day)
 

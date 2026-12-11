@@ -270,6 +270,14 @@ class FarmAnalysisRequest(BaseModel):
         ),
     )
     grid_size: int = Field(default=50, gt=0, strict=True)
+    include_crop_type: bool = Field(
+        default=False,
+        description=(
+            "Also predict which crop is growing on the field (XGBoost, Rabi season). Off by "
+            "default because the first request for a new field reads a whole season of satellite "
+            "data and can take minutes; repeats of the same field and season are cached."
+        ),
+    )
     index_mode: IndexMode | None = Field(
         default=None,
         description=(

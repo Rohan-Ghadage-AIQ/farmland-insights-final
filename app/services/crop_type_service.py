@@ -253,6 +253,12 @@ def predict_crop_type(
             f"{train_end.isoformat()}); the requested window differs from the training season."
         )
 
+    if season_window_end > date.today():
+        notes.append(
+            "The season is still in progress: periods without a satellite image are filled from "
+            "the last observation, so the confidence is provisional."
+        )
+
     logger.debug(
         "crop_type_predicted",
         extra={

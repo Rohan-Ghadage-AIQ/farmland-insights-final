@@ -70,6 +70,7 @@ const analysisRequest: AnalysisRequest = {
   end_date: '2026-02-01',
   crop_category: 'cereals_c3_temperate',
   grid_size: 50,
+  include_crop_type: true,
 };
 
 afterEach(() => {

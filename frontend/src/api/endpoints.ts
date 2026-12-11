@@ -26,10 +26,11 @@ import {
 
 /**
  * /analyze fans out to Open-Meteo and Earth Engine, and its real latency is UNVERIFIED
- * (API_CONTRACT section 7). Three minutes is a deliberately generous ceiling; the UI shows
- * elapsed time and a Cancel button rather than pretending to know progress.
+ * (API_CONTRACT section 7). With `include_crop_type` a cold field can take several minutes,
+ * so ten minutes is the ceiling; the UI shows elapsed time and a Cancel button rather than
+ * pretending to know progress.
  */
-export const ANALYZE_TIMEOUT_MS = 180_000;
+export const ANALYZE_TIMEOUT_MS = 600_000;
 /** Listing passes is one Earth Engine query, but cold starts can take a while. */
 export const SATELLITE_DATES_TIMEOUT_MS = 60_000;
 /** One weather request; Open-Meteo answers in a second or two. */

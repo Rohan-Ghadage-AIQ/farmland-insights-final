@@ -170,3 +170,106 @@ def test_earth_engine_provider_skips_every_new_part(monkeypatch: pytest.MonkeyPa
     assert "rsm" not in body["features"][0]["properties"]["raw_metrics"]
     for mock in mocks.values():
         mock.assert_not_awaited()
+
+
+def _fake_field_table():
+    """One row of the 540 columns the trained model expects."""
+
+    import pandas as pd
+
+    from app.services.crop_type_service import load_bundle
+
+    columns = load_bundle().metadata["field_cols"]
+    return pd.DataFrame([{column: 0.0 for column in columns}])
+
+
+def test_crop_type_is_off_unless_requested(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_the_rest(monkeypatch, "stac")
+    _install_fakes(monkeypatch)
+
+    from app.services import crop_type_features
+
+    calls: list[int] = []
+
+    def spy(*_args, **_kwargs):
+        calls.append(1)
+        return _fake_field_table()
+
+    monkeypatch.setattr(crop_type_features, "build_field_table", spy)
+
+    response = _analyze()
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["crop_type"] is None
+    assert body["crop_type_reason"] is None
+    assert calls == []  # no extraction without the flag
+
+
+def test_crop_type_is_added_when_requested(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_the_rest(monkeypatch, "stac")
+    _install_fakes(monkeypatch)
+
+    from app.services import crop_type_features
+
+    seen: dict[str, object] = {}
+
+    def fake_build(farm, window):
+        seen["window"] = (window.start, window.end)
+        return _fake_field_table()
+
+    monkeypatch.setattr(crop_type_features, "build_field_table", fake_build)
+
+    response = _analyze(include_crop_type=True)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    crop = body["crop_type"]
+    assert crop is not None, body.get("crop_type_reason")
+    assert crop["predicted_crop"]
+    assert 0.0 <= crop["confidence"] <= 1.0
+    assert len(crop["probabilities"]) == 10
+    assert crop["model_version"] == "1"
+    assert body["crop_type_reason"] is None
+    # The analysis ends 2026-04-18, so the Rabi window is the one that contains it.
+    assert seen["window"] == (date(2025, 9, 1), date(2026, 4, 30))
+    assert crop["season_window_start"] == "2025-09-01"
+    assert crop["season_window_end"] == "2026-04-30"
+
+
+def test_crop_type_works_on_the_earth_engine_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Crop type is independent of the analysis provider: it always extracts via Earth Engine."""
+
+    _stub_the_rest(monkeypatch, "gee")
+    _install_fakes(monkeypatch)
+
+    from app.services import crop_type_features
+
+    monkeypatch.setattr(crop_type_features, "build_field_table", lambda farm, window: _fake_field_table())
+
+    response = _analyze(include_crop_type=True)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["layers"] == []  # the other new parts stay off on GEE
+    assert body["crop_type"] is not None
+
+
+def test_a_failing_crop_type_does_not_sink_the_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_the_rest(monkeypatch, "stac")
+    _install_fakes(monkeypatch)
+
+    from app.services import crop_type_features
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("earth engine down")
+
+    monkeypatch.setattr(crop_type_features, "build_field_table", boom)
+
+    response = _analyze(include_crop_type=True)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["crop_type"] is None
+    assert "earth engine down" in body["crop_type_reason"]
+    assert body["history"]["status"] == "ready"  # the rest still arrives

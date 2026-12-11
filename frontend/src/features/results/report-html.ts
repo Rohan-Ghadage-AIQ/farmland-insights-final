@@ -3,7 +3,7 @@
  * pictures) goes through one of these before it reaches the markup.
  */
 
-import type { HistoryInfo, ImageLayer, RadarInfo, TerrainInfo } from '@/api';
+import type { CropCategory, CropTypeInfo, HistoryInfo, ImageLayer, RadarInfo, TerrainInfo } from '@/api';
 
 /**
  * The response pieces the report reads, with the fields that have a default optional. The parsed API
@@ -25,6 +25,23 @@ export type TerrainInput = Pick<
   'field_area_ha' | 'min_field_area_ha' | 'per_cell_available' | 'dem_resolution_m' | 'source'
 > &
   Partial<Pick<TerrainInfo, 'note'>>;
+
+/** One candidate crop class; `crop_category` is null (or absent) for the model's 'Other' class. */
+export interface CropProbabilityInput {
+  readonly crop: string;
+  readonly crop_category?: CropCategory | null;
+  readonly probability: number;
+}
+
+/** The crop-type prediction the report reads (the analysis response's `crop_type`). */
+export type CropTypeInput = Pick<
+  CropTypeInfo,
+  'predicted_crop' | 'confidence' | 'season_window_start' | 'season_window_end'
+> &
+  Partial<Pick<CropTypeInfo, 'predicted_crop_category' | 'notes'>> & {
+    /** Candidate classes, highest first. */
+    readonly probabilities?: readonly CropProbabilityInput[];
+  };
 
 /** Escapes text for HTML element content and double-quoted attribute values. */
 export function escapeHtml(value: string): string {

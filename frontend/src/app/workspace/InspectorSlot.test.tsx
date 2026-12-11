@@ -105,6 +105,7 @@ describe('InspectorSlot', () => {
             end_date: '2024-01-07',
             crop_category: 'cereals_c3_temperate',
             grid_size: 50,
+            include_crop_type: true,
           },
           response: {
             type: 'FeatureCollection',

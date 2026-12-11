@@ -49,6 +49,8 @@ export function buildAnalysisRequest(inputs: AnalysisInputs): FarmAnalysisReques
     end_date: inputs.endDate,
     crop_category: inputs.crop,
     grid_size: inputs.gridSize,
+    // The crop-type prediction is always part of an analysis, so the response can show it.
+    include_crop_type: true,
     ...(inputs.imageDate ? { image_date: inputs.imageDate } : {}),
     // Sent only when not standard, so standard requests stay as they were (and still work against
     // a backend that predates the option).

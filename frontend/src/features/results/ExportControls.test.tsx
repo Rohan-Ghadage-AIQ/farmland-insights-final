@@ -132,6 +132,7 @@ describe('ExportControls', () => {
       end_date: '2024-02-15',
       crop_category: 'cereals_c3_temperate',
       grid_size: 50,
+      include_crop_type: true,
     };
 
     it('downloads an HTML report that embeds the captured map and every cell value', async () => {
@@ -263,6 +264,7 @@ describe('ExportControls', () => {
       end_date: '2024-02-15',
       crop_category: 'cereals_c3_temperate',
       grid_size: 50,
+      include_crop_type: true,
     };
 
     it('downloads an HTML summary with the summary filename and does not capture the map', async () => {

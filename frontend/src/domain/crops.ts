@@ -1,9 +1,10 @@
 import type { CropCategory, CropCategoryKey } from './types';
 
-/** The 12 crop category keys, in the order the backend enum declares them. */
+/** The 13 crop category keys, in the order the backend enum declares them. */
 export const CROP_CATEGORY_KEYS = [
   'cereals_c3_temperate',
   'cereals_c4_tropical',
+  'fibre_cash_crops',
   'fruits_orchard',
   'fruits_tropical',
   'legumes_cool_season',
@@ -19,6 +20,7 @@ export const CROP_CATEGORY_KEYS = [
 export const CROP_CATEGORY_LABELS: Readonly<Record<CropCategory, string>> = {
   cereals_c3_temperate: 'Cereals (C3, temperate)',
   cereals_c4_tropical: 'Cereals (C4, tropical)',
+  fibre_cash_crops: 'Fibre & cash crops',
   fruits_orchard: 'Orchard fruits',
   fruits_tropical: 'Tropical fruits',
   legumes_cool_season: 'Legumes (cool season)',
@@ -53,6 +55,7 @@ export const SUPPORTED_CROPS = [
   { english: 'Pearl Millet', desi: 'Bajra', category: 'cereals_c4_tropical' },
   { english: 'Finger Millet', desi: 'Ragi', category: 'cereals_c4_tropical' },
   { english: 'Sugarcane', desi: 'Ganna', category: 'cereals_c4_tropical' },
+  { english: 'Cotton', desi: 'Kapas', category: 'fibre_cash_crops' },
   { english: 'Foxtail Millet', desi: 'Kangni', category: 'cereals_c4_tropical' },
   { english: 'Little Millet', desi: 'Kutki', category: 'cereals_c4_tropical' },
   { english: 'Barnyard Millet', desi: 'Sanwa', category: 'cereals_c4_tropical' },

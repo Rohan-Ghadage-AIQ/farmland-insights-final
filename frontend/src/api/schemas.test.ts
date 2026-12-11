@@ -239,6 +239,42 @@ describe('analysisResponseSchema: API_CONTRACT sections 1 and 4', () => {
     ).toBe(true);
   });
 
+  it('keeps the crop-type prediction and its reason, and defaults both to null when absent', () => {
+    const cropType = {
+      predicted_crop: 'Wheat',
+      predicted_crop_category: 'cereals_c3_temperate',
+      confidence: 0.873,
+      probabilities: [
+        { crop: 'Wheat', crop_category: 'cereals_c3_temperate', probability: 0.873 },
+        { crop: 'Barley', crop_category: 'cereals_c3_temperate', probability: 0.102 },
+      ],
+      season_window_start: '2024-10-01',
+      season_window_end: '2025-04-30',
+      model_version: 'rabi-xgboost-1',
+      field_key: 'f_1',
+      notes: ['A model estimate, not a measurement.'],
+      reasons: [],
+    };
+
+    const withCrop = analysisResponseSchema.parse({ ...analysis(), crop_type: cropType });
+    expect(withCrop.crop_type?.predicted_crop).toBe('Wheat');
+    expect(withCrop.crop_type?.confidence).toBe(0.873);
+    expect(withCrop.crop_type?.probabilities[0]?.crop).toBe('Wheat');
+    expect(withCrop.crop_type?.notes).toEqual(['A model estimate, not a measurement.']);
+
+    const withoutCrop = analysisResponseSchema.parse(analysis());
+    expect(withoutCrop.crop_type).toBeNull();
+    expect(withoutCrop.crop_type_reason).toBeNull();
+
+    const withReason = analysisResponseSchema.parse({
+      ...analysis(),
+      crop_type: null,
+      crop_type_reason: 'No Rabi-season satellite data for this field.',
+    });
+    expect(withReason.crop_type).toBeNull();
+    expect(withReason.crop_type_reason).toBe('No Rabi-season satellite data for this field.');
+  });
+
   it.each([
     ['no features', analysis([])],
     ['wrong collection type', { type: 'Feature', features: [feature()] }],

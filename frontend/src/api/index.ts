@@ -35,6 +35,8 @@ export { apiClient, endpoints } from './instance';
 export {
   analysisResponseSchema,
   authTokenResponseSchema,
+  cropProbabilitySchema,
+  cropTypeInfoSchema,
   forecastAdviceSchema,
   forecastResponseSchema,
   gridFeatureSchema,
@@ -54,6 +56,8 @@ export {
   type AnalysisResponse,
   type AuthTokenResponse,
   type CropCategory,
+  type CropProbability,
+  type CropTypeInfo,
   type ForecastAdvice,
   type ForecastRequest,
   type ForecastResponse,

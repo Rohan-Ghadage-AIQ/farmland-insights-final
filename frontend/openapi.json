@@ -249,6 +249,96 @@
         ]
       }
     },
+    "/api/v1/crop-type": {
+      "post": {
+        "summary": "Classify Crop Type",
+        "description": "Classify the crop on a field boundary.\n\nReturns the predicted crop, its advisory category, the probability of every class and\na confidence. Predictions are based on the Rabi season window that contains\n``end_date`` (default: today).",
+        "operationId": "classify_crop_type_api_v1_crop_type_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CropTypeRequest"
+              },
+              "examples": {
+                "rabi_season": {
+                  "summary": "Classify the crop on one field",
+                  "value": {
+                    "farm_geojson": {
+                      "type": "FeatureCollection",
+                      "features": [
+                        {
+                          "type": "Feature",
+                          "id": "farm-1",
+                          "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [
+                              [
+                                [
+                                  77.1,
+                                  28.6
+                                ],
+                                [
+                                  77.11,
+                                  28.6
+                                ],
+                                [
+                                  77.11,
+                                  28.61
+                                ],
+                                [
+                                  77.1,
+                                  28.61
+                                ],
+                                [
+                                  77.1,
+                                  28.6
+                                ]
+                              ]
+                            ]
+                          },
+                          "properties": {}
+                        }
+                      ]
+                    },
+                    "end_date": "2026-02-01",
+                    "season": "auto"
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CropTypeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/forecast": {
       "post": {
         "summary": "Forecast",
@@ -490,6 +580,7 @@
         "enum": [
           "cereals_c3_temperate",
           "cereals_c4_tropical",
+          "fibre_cash_crops",
           "fruits_orchard",
           "fruits_tropical",
           "legumes_cool_season",
@@ -502,6 +593,178 @@
           "vegetables_warm"
         ],
         "title": "CropCategory"
+      },
+      "CropProbability": {
+        "properties": {
+          "crop": {
+            "type": "string",
+            "title": "Crop",
+            "description": "Model class name, for example 'Onion'."
+          },
+          "crop_category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CropCategory"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mapped advisory category; null for the model's 'Other' class."
+          },
+          "probability": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Probability"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "crop",
+          "probability"
+        ],
+        "title": "CropProbability",
+        "description": "One crop class and the model's probability for it."
+      },
+      "CropTypeInfo": {
+        "properties": {
+          "predicted_crop": {
+            "type": "string",
+            "title": "Predicted Crop",
+            "description": "Most likely crop class, for example 'Wheat'."
+          },
+          "predicted_crop_category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CropCategory"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Advisory category of the predicted crop; null for 'Other'."
+          },
+          "confidence": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "description": "Probability of the predicted crop."
+          },
+          "probabilities": {
+            "items": {
+              "$ref": "#/components/schemas/CropProbability"
+            },
+            "type": "array",
+            "title": "Probabilities",
+            "description": "All classes, highest probability first."
+          },
+          "season_window_start": {
+            "type": "string",
+            "format": "date",
+            "title": "Season Window Start",
+            "description": "First day of the season the model read."
+          },
+          "season_window_end": {
+            "type": "string",
+            "format": "date",
+            "title": "Season Window End",
+            "description": "Last day of the season the model read."
+          },
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "field_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Key",
+            "description": "Stable id of the field geometry."
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "predicted_crop",
+          "confidence",
+          "season_window_start",
+          "season_window_end",
+          "model_version"
+        ],
+        "title": "CropTypeInfo",
+        "description": "The crop-type model's answer for one field."
+      },
+      "CropTypeRequest": {
+        "properties": {
+          "farm_geojson": {
+            "$ref": "#/components/schemas/FarmFeatureCollection"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date",
+            "description": "A day inside the season to classify. Default: today. The model reads the Rabi window (1 September to 30 April) that contains this day; the answer echoes the window actually used."
+          },
+          "season": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "rabi"
+            ],
+            "title": "Season",
+            "description": "Season preset. 'auto' and 'rabi' both use the Rabi window (1 Sep - 30 Apr), the only season the current model was trained on.",
+            "default": "auto"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "farm_geojson"
+        ],
+        "title": "CropTypeRequest",
+        "description": "Which crop is growing on this field, from the field's satellite time series."
+      },
+      "CropTypeResponse": {
+        "properties": {
+          "crop_type": {
+            "$ref": "#/components/schemas/CropTypeInfo"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "crop_type"
+        ],
+        "title": "CropTypeResponse"
       },
       "FarmAnalysisRequest": {
         "properties": {
@@ -540,6 +803,12 @@
             "exclusiveMinimum": 0.0,
             "title": "Grid Size",
             "default": 50
+          },
+          "include_crop_type": {
+            "type": "boolean",
+            "title": "Include Crop Type",
+            "description": "Also predict which crop is growing on the field (XGBoost, Rabi season). Off by default because the first request for a new field reads a whole season of satellite data and can take minutes; repeats of the same field and season are cached.",
+            "default": false
           },
           "index_mode": {
             "anyOf": [
@@ -647,6 +916,27 @@
                 "type": "null"
               }
             ]
+          },
+          "crop_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CropTypeInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "crop_type_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Crop Type Reason"
           }
         },
         "additionalProperties": false,
@@ -1073,7 +1363,8 @@
             "enum": [
               "queued",
               "building",
-              "ready"
+              "ready",
+              "unavailable"
             ],
             "title": "Status"
           },

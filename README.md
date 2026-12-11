@@ -84,6 +84,13 @@ Extraction uses Earth Engine today (`CROP_TYPE_SOURCE=gee`, needs `EE_PROJECT_ID
 `CROP_TYPE_CACHE_DIR`, so repeats of the same field and season are free. The design and the
 remaining phases are in `docs/crop-type-integration-plan.md`.
 
+In the app, `/analyze` accepts `"include_crop_type": true`; the prediction then joins the response
+as `crop_type` (or `crop_type_reason` when it could not be computed), and appears both as a card in
+the results and as a section in the downloaded report. The first request for a new field reads a
+whole season of imagery and can take minutes; later requests for the same field and season hit the
+cache. The accuracy of the model was checked against the training project's 1,604 held-out labelled
+fields and reproduces the recorded metrics exactly (`docs/crop-type-validation.json`).
+
 ## NDVI history (database and worker)
 
 The NDVI anomaly needs a store of past NDVI values per field. It uses SQLAlchemy:

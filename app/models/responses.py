@@ -200,6 +200,7 @@ class FarmAnalysisResponse(BaseModel):
     history: HistoryInfo | None = None
     terrain: TerrainInfo | None = None
     crop_type: CropTypeInfo | None = None
+    crop_type_reason: str | None = None
 
 
 class SatellitePass(BaseModel):
