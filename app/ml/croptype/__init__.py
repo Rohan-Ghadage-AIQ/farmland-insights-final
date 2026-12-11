@@ -1,0 +1,1 @@
+﻿"""Vendored crop-type feature helpers (source: crop type/src/croptype).\n\nOnly feature building is vendored; the trained model is loaded from\napp/ml/artifacts. Keep this in sync with the training project.\n"""

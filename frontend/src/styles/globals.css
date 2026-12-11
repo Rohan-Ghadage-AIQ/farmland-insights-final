@@ -1,0 +1,184 @@
+@import 'tailwindcss';
+@import './tokens.css';
+
+/* Expose the CSS-variable tokens as Tailwind utilities (bg-surface, text-fg-muted, rounded-control...). */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-subtle: var(--accent-subtle);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-success-bg: var(--success-bg);
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+  --color-danger: var(--danger);
+  --color-danger-bg: var(--danger-bg);
+  --color-overlay: var(--overlay);
+
+  --radius-control: var(--radius-control);
+  --radius-panel: var(--radius-panel);
+  --font-sans: var(--font-sans);
+  --shadow-float: var(--shadow);
+
+  --text-xs: var(--font-size-xs);
+  --text-xs--line-height: var(--line-height-xs);
+  --text-sm: var(--font-size-sm);
+  --text-sm--line-height: var(--line-height-sm);
+  --text-base: var(--font-size-base);
+  --text-base--line-height: var(--line-height-base);
+  --text-md: var(--font-size-md);
+  --text-md--line-height: var(--line-height-md);
+  --text-lg: var(--font-size-lg);
+  --text-lg--line-height: var(--line-height-lg);
+  --text-xl: var(--font-size-xl);
+  --text-xl--line-height: var(--line-height-xl);
+}
+
+/* Touch screens and phones get 44px controls; desktop keeps the 36px+ sizes from tokens.css. */
+@media (max-width: 767px), (pointer: coarse) {
+  :root {
+    --control-h: 2.75rem;
+    --control-h-sm: 2.75rem;
+  }
+}
+
+/*
+ * The root stays at the browser default (16px, which also respects the user's own text-size
+ * setting), so Tailwind's rem spacing matches the px spacing tokens. Body copy size is set on
+ * body instead.
+ */
+html {
+  height: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-base);
+  /* Numbers line up in columns and don't jitter while values change. */
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  min-height: 100%;
+}
+
+/* One visible focus ring for every interactive element; never removed without a replacement. */
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Where the ring would sit on a dark/accent surface, keep it visible with a thin halo. */
+:where(button, a, input, select, textarea, [role='tab'], [tabindex]):focus-visible {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ring) 22%, transparent);
+}
+
+/* Anchor jumps (such as the skip link) land below any sticky bar. */
+:target {
+  scroll-margin-top: var(--topbar-height);
+}
+
+::selection {
+  background: var(--accent-subtle);
+}
+
+/* Component animations. Kept here so the reduced-motion rule below covers all of them. */
+@keyframes fi-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes fi-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fi-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fi-slide-in-right {
+  from {
+    transform: translateX(16px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.fi-skeleton {
+  animation: fi-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.fi-spinner {
+  animation: fi-spin 0.8s linear infinite;
+}
+
+.fi-fade-in {
+  animation: fi-fade-in var(--duration-base) ease-out;
+}
+
+.fi-slide-in {
+  animation: fi-slide-in-right var(--duration-base) ease-out;
+}
+
+@keyframes fi-slide-up {
+  from {
+    transform: translateY(12px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.fi-slide-up {
+  animation: fi-slide-up var(--duration-base) ease-out;
+}
+
+/* Thin, theme-aware scrollbars for the side panels. */
+.fi-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

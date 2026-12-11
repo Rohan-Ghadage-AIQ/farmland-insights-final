@@ -1,0 +1,93 @@
+name: farmland
+
+services:
+  tests:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: test
+    image: farmland-tests:local
+    # Opt-in only: `docker compose --profile test run --rm tests`
+    profiles:
+      - test
+    env_file:
+      - .env
+    volumes:
+      # Mounts the path specified in the .env file to a static location inside the container
+      - ${HOST_GEE_CREDENTIALS_PATH:-./service-account.json}:/app/credentials.json:ro
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    image: farmland-api:local
+    env_file:
+      - .env
+    environment:
+      # The history store lives in the db service below (this overrides DATABASE_URI from .env).
+      DATABASE_URI: postgresql+psycopg://${POSTGRES_USER:-farmland}:${POSTGRES_PASSWORD:-farmland}@db:5432/${POSTGRES_DB:-farmland}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mounts the path specified in the .env file to a static location inside the container
+      - ${HOST_GEE_CREDENTIALS_PATH:-./service-account.json}:/app/credentials.json:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+
+  # Reads Sentinel-2 history in the background (see app/worker.py): builds the NDVI history of fields
+  # queued through POST /api/v1/history/build and tops up known fields with new passes.
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    image: farmland-api:local
+    command: ["python", "-m", "app.worker"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URI: postgresql+psycopg://${POSTGRES_USER:-farmland}:${POSTGRES_PASSWORD:-farmland}@db:5432/${POSTGRES_DB:-farmland}
+    depends_on:
+      db:
+        condition: service_healthy
+    # The image's health check calls the API port, which the worker does not serve.
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+
+  # PostgreSQL for the NDVI history (the app creates its tables on first use).
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-farmland}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-farmland}
+      POSTGRES_DB: ${POSTGRES_DB:-farmland}
+    volumes:
+      - farmland-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  farmland-db:

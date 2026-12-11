@@ -1,0 +1,15 @@
+{
+  "hold_irrigation_rain_mm": 10,
+  "hold_irrigation_hours": 48,
+  "irrigation_window_max_rain_mm": 1,
+  "irrigation_window_max_days": 3,
+  "spray_max_wind_kmh": 15,
+  "spray_max_rain_probability_pct": 30,
+  "spray_rain_lookahead_hours": 6,
+  "spray_max_temp_c": 35,
+  "spray_start_hour": 6,
+  "spray_end_hour": 19,
+  "spray_min_window_hours": 2,
+  "heat_warning_tmax_c": 38,
+  "cold_warning_tmin_c": 4
+}
