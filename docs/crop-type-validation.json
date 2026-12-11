@@ -1,0 +1,93 @@
+{
+  "artifact_version": "1",
+  "window": {
+    "start": "2022-09-01",
+    "end": "2023-04-30"
+  },
+  "split": "test",
+  "n_fields": 1604,
+  "accuracy": 0.6209,
+  "macro_f1": 0.5206,
+  "kappa": 0.5506,
+  "confidence_threshold": 0.5,
+  "confident_coverage": 0.8423,
+  "confident_accuracy": 0.6751,
+  "recorded": {
+    "n_fields": 1604,
+    "accuracy": 0.6209,
+    "macro_f1": 0.5206,
+    "kappa": 0.5506
+  },
+  "per_class": {
+    "Brinjal": {
+      "precision": 0.3333,
+      "recall": 0.0714,
+      "f1": 0.1176,
+      "support": 14,
+      "category": "vegetables_warm"
+    },
+    "Cotton": {
+      "precision": 0.5841,
+      "recall": 0.6947,
+      "f1": 0.6346,
+      "support": 95,
+      "category": "fibre_cash_crops"
+    },
+    "Gram": {
+      "precision": 0.6045,
+      "recall": 0.7251,
+      "f1": 0.6593,
+      "support": 331,
+      "category": "legumes_cool_season"
+    },
+    "Maize": {
+      "precision": 0.5625,
+      "recall": 0.4773,
+      "f1": 0.5164,
+      "support": 132,
+      "category": "cereals_c4_tropical"
+    },
+    "Onion": {
+      "precision": 0.7417,
+      "recall": 0.7265,
+      "f1": 0.734,
+      "support": 245,
+      "category": "vegetables_cool"
+    },
+    "Other": {
+      "precision": 0.5048,
+      "recall": 0.4141,
+      "f1": 0.4549,
+      "support": 128,
+      "category": null
+    },
+    "Sorghum": {
+      "precision": 0.5638,
+      "recall": 0.4941,
+      "f1": 0.5266,
+      "support": 170,
+      "category": "cereals_c4_tropical"
+    },
+    "Soybean": {
+      "precision": 0.4545,
+      "recall": 0.1852,
+      "f1": 0.2632,
+      "support": 27,
+      "category": "legumes_warm_season"
+    },
+    "Sugarcane": {
+      "precision": 0.5701,
+      "recall": 0.7349,
+      "f1": 0.6421,
+      "support": 83,
+      "category": "cereals_c4_tropical"
+    },
+    "Wheat": {
+      "precision": 0.6676,
+      "recall": 0.6464,
+      "f1": 0.6568,
+      "support": 379,
+      "category": "cereals_c3_temperate"
+    }
+  }
+}

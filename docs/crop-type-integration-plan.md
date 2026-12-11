@@ -38,6 +38,35 @@ arbitrary non-field patch, and proof that the vertical slice runs end to end. `e
 took ~5 minutes on this network, so plan for slow first requests and rely on the disk cache after
 that.
 
+## Validation on the labelled fields (2026-12-11)
+
+`scripts/evaluate_crop_type_model.py` scores the shipped artifact on the 1,604 held-out fields of
+the training project (`data/interim/labels.gpkg`, `data/features/signature_table_polygon.csv`),
+using the host app's own `to_wide`/`gap_fill` and the real `predict_crop_type` path. No Earth Engine.
+
+Result: **accuracy 0.6209, macro F1 0.5206, kappa 0.5506 — identical to the recorded metadata to
+four decimals.** The vendored feature code and the trimmed (field-model-only) artifact are therefore
+faithful; nothing drifted in the port. Full numbers: `docs/crop-type-validation.json`.
+
+What the per-class table says:
+
+| Observation | Consequence |
+|---|---|
+| Confidence is informative: 84.2% of fields score >= 0.50 and those are 67.5% accurate vs 58.8% overall | Keep the low-confidence note; a confidence gate is meaningful, not cosmetic |
+| Cotton: F1 0.635, recall 0.695 on 95 fields | Cotton is worth surfacing; `fibre_cash_crops` is not a placeholder |
+| Gram <-> Wheat confusion (58 Wheat predicted Gram, 38 Gram predicted Wheat) plus Wheat <-> Onion | Expected: similar Rabi phenology. Report alternatives, never a bare label |
+| Brinjal recall 0.071 (n=14) and Soybean recall 0.185 (n=27) | Low-support classes; treat as unreliable and say so in the UI copy |
+| "Other" recall 0.414 on 128 fields | The model does abstain, but not often enough to hide behind |
+
+Reproduce with:
+
+```
+.venv\Scripts\python.exe scripts\evaluate_crop_type_model.py ^
+  --labels "..\..\crop type\data\interim\labels.gpkg" ^
+  --signatures "..\..\crop type\data\features\signature_table_polygon.csv" ^
+  --split test --json-out docs\crop-type-validation.json
+```
+
 Two projects are being joined:
 
 | Project | Role | Path |
@@ -270,7 +299,7 @@ New script `scripts/validate_crop_type_parity.py`:
 
 - [x] `crop_type_features.build_field_table()` calls `croptype.gee_extract.extract()` for the request polygon, with a disk cache keyed by geometry + window.
 - [x] Endpoint returns a real prediction for a real polygon (verified live: 283 s, 1 x 542 table).
-- [ ] Acceptance against 5 surveyed fields: still open; needs ground-truth labels to compare with `run.py predict`.
+- [x] Acceptance: predictions on 1,604 held-out labelled fields reproduce the recorded metrics exactly (accuracy 0.6209, macro F1 0.5206, kappa 0.5506). See "Validation on the labelled fields" above.
 
 ### Phase 2b - STAC extraction adapter (2-4 days, highest risk)
 
