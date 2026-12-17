@@ -1,0 +1,168 @@
+{
+  "field_id": "id_1",
+  "crop": "Tomato",
+  "sowing_date": "2026-09-01",
+  "analysis_date": "2026-11-24",
+  "days_since_sowing": 84,
+  "image": {
+    "product": "Sentinel-2 L2A (haze removed)",
+    "scene_id": "S2B_MSIL2A_20261124T053149_R105_T43QDV_20261124T073301",
+    "second_cloud_detector": "S2B_MSIL1C_20261124T053149_N0513_R105_T43QDV_20261124T071832.SAFE"
+  },
+  "pass_quality": {
+    "used": true,
+    "field_hidden_share": 0.0,
+    "field_flagged_share": 0.0,
+    "haze_aot": 0.376,
+    "flags": [
+      "haze 0.38 > 0.3"
+    ]
+  },
+  "pixels": {
+    "touching_10m": 25,
+    "clean_10m": 9,
+    "touching_20m": 9,
+    "clean_20m": 0
+  },
+  "boundary_check": {
+    "best_shift_m": [
+      0,
+      0
+    ],
+    "needs_review": false
+  },
+  "indices": {
+    "ndvi": {
+      "grid": "10 m",
+      "median": 0.4399,
+      "p10": 0.3628,
+      "p90": 0.4727,
+      "pixels": 9,
+      "method": "clean pixels",
+      "confidence": "low",
+      "reasons": "haze 0.38 > 0.3; 9 clean pixels (< 10)",
+      "grid_m": 10
+    },
+    "savi": {
+      "grid": "10 m",
+      "median": 0.2577,
+      "p10": 0.2294,
+      "p90": 0.2787,
+      "pixels": 9,
+      "method": "clean pixels",
+      "confidence": "low",
+      "reasons": "haze 0.38 > 0.3; 9 clean pixels (< 10)",
+      "grid_m": 10
+    },
+    "msavi2": {
+      "grid": "10 m",
+      "median": 0.2321,
+      "p10": 0.2051,
+      "p90": 0.2494,
+      "pixels": 9,
+      "method": "clean pixels",
+      "confidence": "low",
+      "reasons": "haze 0.38 > 0.3; 9 clean pixels (< 10)",
+      "grid_m": 10
+    },
+    "evi": {
+      "grid": "10 m",
+      "median": 0.2694,
+      "p10": 0.237,
+      "p90": 0.2899,
+      "pixels": 9,
+      "method": "clean pixels",
+      "confidence": "low",
+      "reasons": "haze 0.38 > 0.3; 9 clean pixels (< 10)",
+      "grid_m": 10
+    },
+    "gndvi": {
+      "grid": "10 m",
+      "median": 0.4768,
+      "p10": 0.4405,
+      "p90": 0.4916,
+      "pixels": 9,
+      "method": "clean pixels",
+      "confidence": "low",
+      "reasons": "haze 0.38 > 0.3; 9 clean pixels (< 10)",
+      "grid_m": 10
+    },
+    "ndwi": {
+      "grid": "10 m",
+      "median": -0.4768,
+      "p10": -0.4916,
+      "p90": -0.4405,
+      "pixels": 9,
+      "method": "clean pixels",
+      "confidence": "low",
+      "reasons": "haze 0.38 > 0.3; 9 clean pixels (< 10)",
+      "grid_m": 10
+    },
+    "ndre": {
+      "grid": "20 m",
+      "median": 0.2079,
+      "p10": 0.1813,
+      "p90": 0.2478,
+      "pixels": 9,
+      "method": "fallback: share-weighted, all touching pixels",
+      "confidence": "low",
+      "reasons": "haze 0.38 > 0.3; 0 clean pixels (< 10)",
+      "grid_m": 20
+    },
+    "ndmi": {
+      "grid": "20 m",
+      "median": 0.0776,
+      "p10": 0.0341,
+      "p90": 0.0964,
+      "pixels": 9,
+      "method": "fallback: share-weighted, all touching pixels",
+      "confidence": "low",
+      "reasons": "haze 0.38 > 0.3; 0 clean pixels (< 10)",
+      "grid_m": 20
+    }
+  },
+  "trend": {
+    "window_days": 14,
+    "ndvi_slope_per_week": -0.0555,
+    "direction": "falling",
+    "passes_used": 13,
+    "passes_skipped": 6
+  },
+  "rating": "not calibrated",
+  "settings": {
+    "FIELD_FILE": "C:\\Share\\AIQ Space Ventures Private Limitied\\aiqspace-farmland-analysis\\farmland-insights-main\\geojson_polygon_data\\rohanPolygons\\id_1.geojson",
+    "ANALYSIS_DATE": "2026-11-24",
+    "SEASON_END": "2026-11-25",
+    "CONTEXT_M": 300,
+    "CLEAN_SHARE_MIN": 0.75,
+    "MIN_CLEAN_PIXELS": 10,
+    "WITHHOLD_LOW_CONFIDENCE": false,
+    "SCL_REMOVE": {
+      "0": "no data",
+      "1": "saturated / defective",
+      "3": "cloud shadow",
+      "8": "cloud (medium)",
+      "9": "cloud (high)",
+      "10": "thin cirrus",
+      "11": "snow"
+    },
+    "SCL_FLAG": {
+      "2": "dark area",
+      "7": "unclassified"
+    },
+    "SCL_CLOUD_LIKE": [
+      3,
+      8,
+      9,
+      10
+    ],
+    "CLOUD_PROB_THRESHOLD": 0.4,
+    "CLOUD_BUFFER_M": 50,
+    "AOT_FLAG": 0.3,
+    "MAX_HIDDEN_SHARE": 0.25,
+    "FLAGGED_SHARE_LOW": 0.25,
+    "SMOOTHING_LAMBDA": 200,
+    "TREND_WINDOW_DAYS": 14,
+    "TREND_SLOPE_PER_WEEK": 0.02
+  }
+}

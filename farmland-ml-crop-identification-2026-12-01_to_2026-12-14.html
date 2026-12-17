@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ML Crop Identification — Sugarcane</title>
+<style>
+  body{font-family:system-ui,Segoe UI,Arial,sans-serif;background:#f3f0e6;color:#14231b;margin:0}
+  .page{max-width:760px;margin:32px auto;background:#fff;border:1px solid rgba(20,35,27,.14);border-radius:14px;padding:40px 44px}
+  h1{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:#1f6b43;margin:0 0 6px}
+  .crop{font-size:56px;line-height:1.05;font-weight:800;color:#10231a;margin:8px 0 4px}
+  .conf{font-size:18px;color:#2a3a30;margin:0 0 18px}
+  .conf strong{color:#1f6b43}
+  table{border-collapse:collapse;width:100%;font-size:14px;margin-top:10px}
+  th,td{padding:8px 10px;border-bottom:1px solid rgba(20,35,27,.11);text-align:left}
+  th{color:#69776d;font-weight:600;width:190px}
+  .foot{font-size:12px;color:#69776d;margin-top:22px;line-height:1.5}
+  @media print{body{background:#fff}.page{border:none;margin:0}}
+</style>
+</head>
+<body>
+<main class="page">
+  <h1>Farmland Insights — ML crop identification</h1>
+  <div class="crop">Sugarcane</div>
+  <p class="conf">Identified by the ML model with <strong>75.3% confidence</strong></p>
+  <table>
+    <tr><th>Field location</th><td>Latitude 17.4882, Longitude 74.5113</td></tr>
+    <tr><th>Field area</th><td>0.16 ha (approx.)</td></tr>
+    <tr><th>Report period</th><td>2026-12-01 to 2026-12-14</td></tr>
+    <tr><th>Report generated</th><td>2026-12-17</td></tr>
+  </table>
+  <p class="foot">Crop identified by the trained Sentinel-1 + Sentinel-2 ML model for this field
+  (next most likely: Gram 10.3%, Cotton 5.4%). The model was trained on Rabi-season satellite
+  imagery (September–April) for this location.</p>
+</main>
+</body>
+</html>

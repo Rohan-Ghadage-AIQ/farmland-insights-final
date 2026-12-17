@@ -1,0 +1,25 @@
+FINAL MODEL (field + pixel ensemble), 1604 test fields
+  accuracy 0.630   macro F1 0.516   kappa 0.561
+
+Accuracy when only confident predictions are kept:
+  confidence >= 0.5    76.7% of fields   accuracy 0.709
+  confidence >= 0.6    64.5% of fields   accuracy 0.751
+  confidence >= 0.7    53.2% of fields   accuracy 0.786
+  confidence >= 0.8    40.3% of fields   accuracy 0.833
+  confidence >= 0.85   31.5% of fields   accuracy 0.860
+
+Label review: 884 of 5188 fields (17%) have a satellite
+signature that strongly contradicts the surveyed crop -> outputs/label_review.csv
+
+All models on the same test fields:
+              model  accuracy  macro_f1
+   final / ensemble    0.6297    0.5156
+        point / xgb    0.6278    0.5018
+        final / cnn    0.6239    0.5238
+      polygon / xgb    0.6209    0.5206
+      final / field    0.6209    0.5206
+       final / pxgb    0.6082    0.4749
+         point / rf    0.5873    0.4436
+       polygon / rf    0.5779    0.4455
+  point / signature    0.4202    0.3441
+polygon / signature    0.4177    0.3342

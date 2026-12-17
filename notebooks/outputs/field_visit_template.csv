@@ -1,0 +1,1 @@
+field_id,visit_date,satellite_pass_date,crop,days_since_sowing,ndvi_satellite_median,ndvi_handheld,canopy_cover_percent,spad_chlorophyll,crop_condition_1_to_5,photo_file,yield_t_per_ha,notes

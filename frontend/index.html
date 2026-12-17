@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="Outline a farm, pick a crop and dates, and see crop health on a map."
+    />
+    <link rel="icon" href="data:," />
+    <title>Farmland Insights</title>
+    <script>
+      // Apply a remembered light/dark choice before first paint, so the page never flashes the
+      // wrong theme. With no saved choice the stylesheet follows the system setting.
+      try {
+        var theme = window.localStorage.getItem('fi-theme');
+        if (theme === 'light' || theme === 'dark') {
+          document.documentElement.setAttribute('data-theme', theme);
+        }
+      } catch (error) {
+        // Storage can be blocked (private windows); the system setting still applies.
+      }
+    </script>
+  </head>
+  <body>
+    <noscript
+      >Farmland Insights needs JavaScript to draw maps. Please turn it on and reload.</noscript
+    >
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,13 @@
+gis_requirements.md
+implementation_plan.md
+technical_debt.md
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.local
+.vscode/
+/*.json
+
+.claude/
+.pytest_cache/
