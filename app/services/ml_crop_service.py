@@ -1355,17 +1355,17 @@ def delineate_and_cluster(geojson: dict, season_start: str = CLUSTER_SEASON_STAR
     Same return contract as :func:`cluster_geojson`. The identification
     (clustering) season is ``season_start``/``season_end``; when those are
     the cluster defaults, delineation uses the experimentally tuned
-    ``model_delineation.DEFAULT_SEASON_*`` composite window instead
+    ``crop_boundary.DEFAULT_SEASON_*`` composite window instead
     (a short window cannot serve as the 24-period clustering season).
     """
-    from app.services import model_delineation
+    from app.services import crop_boundary
 
     season_start, season_end = str(season_start), str(season_end)
     delin_start, delin_end = season_start, season_end
     if (season_start, season_end) == (CLUSTER_SEASON_START, CLUSTER_SEASON_END):
-        delin_start = model_delineation.DEFAULT_SEASON_START
-        delin_end = model_delineation.DEFAULT_SEASON_END
-    farms_fc = model_delineation.delineate_geojson_model(
+        delin_start = crop_boundary.DEFAULT_SEASON_START
+        delin_end = crop_boundary.DEFAULT_SEASON_END
+    farms_fc = crop_boundary.delineate_geojson(
         geojson, delin_start, delin_end, target_field_ha=float(target_field_ha))
     return cluster_geojson(farms_fc, season_start=season_start, season_end=season_end,
                            include_pixels=bool(include_pixels), top_k=top_k)

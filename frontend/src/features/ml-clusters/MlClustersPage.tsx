@@ -611,7 +611,7 @@ export function MlClustersPage({ lockedMode }: MlClustersPageProps = {}) {
     setError(null);
     setStatus(
       isAoiMode
-        ? 'Delineating farm boundaries from satellite imagery, then identifying crops… large areas can take several minutes.'
+        ? 'Delineating farm boundaries from peak+dry season satellite imagery, then identifying crops… large areas can take several minutes.'
         : `Extracting satellite signatures for ${String(toIdentify.features.length)} farms ` +
             `from Earth Engine (Sep 2025 – Apr 2026)… large areas can take a few minutes.`,
     );
@@ -856,8 +856,8 @@ export function MlClustersPage({ lockedMode }: MlClustersPageProps = {}) {
           </Button>
           {isAoiMode ? (
             <p className="text-fg-muted text-sm">
-              One big polygon up to 2,000 ha. Boundaries are detected from satellite imagery — check
-              highlighted borders on the map.
+              One big polygon up to 2,000 ha. Boundaries are detected from peak+dry season satellite
+              imagery — check highlighted borders on the map.
             </p>
           ) : (
             <p className="text-fg-muted text-sm">

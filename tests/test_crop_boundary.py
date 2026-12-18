@@ -1,5 +1,9 @@
-"""Tests for model-based delineation (app/services/model_delineation.py).
+"""Tests for model-based delineation (app/services/crop_boundary/).
 
+Moved from tests/test_model_delineation.py; patch targets now use the
+package submodule paths (crop_boundary.imagery.download_rgb,
+crop_boundary.inference.boundary_probability,
+crop_boundary.model.load_model, crop_boundary.delineate_geojson).
 No real 31 MB checkpoint load and no GEE: boundary_probability uses a
 fake nn.Module, polygonize tests use a synthetic probability map, and
 the endpoint test fakes delineation + the crop bundle + GEE extraction
@@ -15,8 +19,17 @@ from fastapi.testclient import TestClient
 from rasterio.transform import Affine
 
 from app.main import app
+from app.services import crop_boundary as cb
 from app.services import ml_crop_service as service
-from app.services import model_delineation as md
+from app.services.crop_boundary import delineate as cb_delineate
+from app.services.crop_boundary import imagery as cb_imagery
+from app.services.crop_boundary import inference as cb_inference
+from app.services.crop_boundary import model as cb_model
+from app.services.crop_boundary import polygonize as cb_polygonize
+
+# Flat alias for the many unmodified synthetic assertions below
+# (constants and public functions are re-exported at package level).
+md = cb
 
 AUTH = {"Authorization": "Bearer valid-test-token"}
 
@@ -164,7 +177,7 @@ def test_polygons_from_boundary_wgs84_wrapper() -> None:
 # ------------------------------------------------------------------ inference
 def test_boundary_probability_fake_model_padding_and_tiling(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeBoundaryModel()
-    monkeypatch.setattr(md, "_load_model", lambda: fake)
+    monkeypatch.setattr(cb_model, "load_model", lambda: fake)
     bands = np.random.default_rng(0).random((3, 100, 70), dtype=np.float32) * 0.4
 
     prob = md.boundary_probability(bands, norm="zscore")
@@ -183,7 +196,7 @@ def test_boundary_probability_fake_model_padding_and_tiling(monkeypatch: pytest.
 
 def test_boundary_probability_overlap_tiling(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeBoundaryModel()
-    monkeypatch.setattr(md, "_load_model", lambda: fake)
+    monkeypatch.setattr(cb_model, "load_model", lambda: fake)
     bands = np.full((3, 300, 280), 0.25, dtype=np.float32)
 
     prob = md.boundary_probability(bands, norm="(x-0.5)*2")
@@ -214,16 +227,16 @@ class TopLeftFakeModel(torch.nn.Module):
 
 
 def test_tile_starts_global_grid_alignment() -> None:
-    legacy = md._tile_starts(700)
-    assert md._tile_starts(700, origin=None) == legacy
+    legacy = cb_inference._tile_starts(700)
+    assert cb_inference._tile_starts(700, origin=None) == legacy
     # Shifting the origin by multiples of TILE (256) does not move any start.
-    assert md._tile_starts(700, origin=256) == legacy
-    assert md._tile_starts(700, origin=512) == legacy
-    assert md._tile_starts(700, origin=-256) == legacy
+    assert cb_inference._tile_starts(700, origin=256) == legacy
+    assert cb_inference._tile_starts(700, origin=512) == legacy
+    assert cb_inference._tile_starts(700, origin=-256) == legacy
     # Non-multiple origin: first start is the largest <= 0 value congruent
     # to -origin (mod 256); snapped starts then step by 192, with the
     # legacy clamped last tile (dim - tile) covering the tail.
-    starts = md._tile_starts(700, origin=10)
+    starts = cb_inference._tile_starts(700, origin=10)
     assert starts[0] == -10
     assert starts[0] % 256 == (-10) % 256
     assert starts[1] - starts[0] == 192
@@ -232,7 +245,7 @@ def test_tile_starts_global_grid_alignment() -> None:
     # Starts still cover [0, dim) for a range of origins/dims.
     for dim in (70, 256, 300, 700):
         for origin in (0, 1, 17, 255, 256, 1000):
-            s = md._tile_starts(dim, origin=origin)
+            s = cb_inference._tile_starts(dim, origin=origin)
             assert s[0] <= 0
             assert min(s) <= 0 and max(s) + 256 >= dim
 
@@ -277,7 +290,7 @@ def _fake_farms_fc() -> dict:
 
 
 def test_delineate_identify_endpoint(fake_bundle, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(md, "delineate_geojson_model", lambda *a, **k: _fake_farms_fc())
+    monkeypatch.setattr(cb, "delineate_geojson", lambda *a, **k: _fake_farms_fc())
     monkeypatch.setattr(service, "_gee_extract", _fake_gee)
     aoi = {"type": "FeatureCollection", "features": [{
         "type": "Feature", "properties": {},
@@ -309,7 +322,7 @@ def test_delineate_uses_tuned_window_for_default_season(monkeypatch: pytest.Monk
         seen.update(start=start, end=end, target=target_field_ha)
         return _fake_farms_fc()
 
-    monkeypatch.setattr(md, "delineate_geojson_model", fake_delineate)
+    monkeypatch.setattr(cb, "delineate_geojson", fake_delineate)
     monkeypatch.setattr(service, "cluster_geojson", lambda farms, **kw: {"farms_fc": farms, "kw": kw})
     aoi = {"type": "FeatureCollection", "features": []}
     out = service.delineate_and_cluster(aoi, target_field_ha=2.0)
@@ -334,7 +347,7 @@ def test_area_guard_rejects_before_download(monkeypatch: pytest.MonkeyPatch) -> 
         called.append(1)
         raise AssertionError("download_rgb must not be called for oversized AOIs")
 
-    monkeypatch.setattr(md, "download_rgb", forbidden_download)
+    monkeypatch.setattr(cb_imagery, "download_rgb", forbidden_download)
     with pytest.raises(service.MlCropError) as excinfo:
         md.delineate_geojson_model(_big_aoi(), "2025-09-01", "2026-04-30")
     assert excinfo.value.status_code == 422
@@ -346,7 +359,7 @@ def test_area_guard_endpoint_422(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden_download(*a, **k):
         raise AssertionError("download_rgb must not be called for oversized AOIs")
 
-    monkeypatch.setattr(md, "download_rgb", forbidden_download)
+    monkeypatch.setattr(cb_imagery, "download_rgb", forbidden_download)
     with TestClient(app) as client:
         response = client.post("/api/v1/ml/delineate-identify", headers=AUTH,
                                json={"geojson": _big_aoi()})
@@ -375,8 +388,8 @@ def _install_high_prob_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
         # 0.9 >= threshold everywhere => no interior seeds => no segments.
         return np.full(bands.shape[1:], 0.9, dtype=np.float32)
 
-    monkeypatch.setattr(md, "download_rgb", fake_download)
-    monkeypatch.setattr(md, "boundary_probability", fake_boundary)
+    monkeypatch.setattr(cb_imagery, "download_rgb", fake_download)
+    monkeypatch.setattr(cb_inference, "boundary_probability", fake_boundary)
 
 
 def test_tiny_aoi_fallback_returns_aoi_as_single_field(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -386,10 +399,11 @@ def test_tiny_aoi_fallback_returns_aoi_as_single_field(monkeypatch: pytest.Monke
     # returned as the single field instead of ML_NO_FIELDS_DELINEATED.
     _install_high_prob_boundary(monkeypatch)
     aoi = _square_aoi(74.53335, 17.48778, 0.0004)
-    _g, geom_utm, _utm, area_ha = md._parse_aoi(aoi)
+    _g, geom_utm, _utm, area_ha = cb_imagery._parse_aoi(aoi)
     assert 0.05 <= area_ha < 5.0
 
-    fc = md.delineate_geojson_model(aoi, "2025-09-01", "2026-04-30")
+    # Via the new package entry point (delineate_geojson == the legacy alias).
+    fc = cb.delineate_geojson(aoi, "2025-09-01", "2026-04-30")
 
     assert fc["type"] == "FeatureCollection"
     assert len(fc["features"]) == 1
@@ -398,7 +412,7 @@ def test_tiny_aoi_fallback_returns_aoi_as_single_field(monkeypatch: pytest.Monke
     from shapely.geometry import shape
 
     poly4326 = shape(feat["geometry"])
-    (poly_utm,) = md._transform_geoms([poly4326], "EPSG:4326", "EPSG:32643")
+    (poly_utm,) = cb_polygonize._transform_geoms([poly4326], "EPSG:4326", "EPSG:32643")
     assert poly_utm.area == pytest.approx(float(geom_utm.area), rel=0.02)
 
 
@@ -406,7 +420,7 @@ def test_large_aoi_with_no_fields_still_errors(monkeypatch: pytest.MonkeyPatch) 
     # ~10 ha AOI (>= 5 ha) with no delineable fields keeps the 422.
     _install_high_prob_boundary(monkeypatch)
     aoi = _square_aoi(74.53335, 17.48778, 0.003)
-    _g, _geom_utm, _utm, area_ha = md._parse_aoi(aoi)
+    _g, _geom_utm, _utm, area_ha = cb_imagery._parse_aoi(aoi)
     assert area_ha >= 5.0
     with pytest.raises(service.MlCropError) as excinfo:
         md.delineate_geojson_model(aoi, "2025-09-01", "2026-04-30")
@@ -415,59 +429,77 @@ def test_large_aoi_with_no_fields_still_errors(monkeypatch: pytest.MonkeyPatch) 
 
 
 # --------------------------------------------------------------- chosen spec
-# Pinned from the 2026-12 input-spec sweep (see model_delineation docstring):
-# RGB + peak-window median + zscore + x10/3 upscale to ~3 m + thr 0.3 reaches
-# median IoU 0.49 on the 53-farm Dhandhuka AOI (native 10 m input: <= 0.11).
+# Pinned from the 2026-12 input-spec sweeps (see delineate docstring):
+# RGB + zscore + x10/3 upscale to ~3 m. The peak-only sweep had thr 0.3;
+# the peak+dry window/combine sweep (53-farm Dhandhuka AOI) put
+# mean(peak,dry) @ thr 0.4 closest to the median-IoU >= 0.70 bar (0.689),
+# so those are the baked defaults now (peak-only median 0.523 @ thr 0.3
+# under the same protocol).
 def test_chosen_delineation_defaults_pinned() -> None:
     assert md.DEFAULT_BANDS == ("B4", "B3", "B2")
     assert md.DEFAULT_NORM == "zscore"
-    assert md.DEFAULT_THRESHOLD == 0.3
+    assert md.DEFAULT_THRESHOLD == 0.4
+    assert md.DELINEATION_COMBINE == "mean"
     assert md.RECT_MIN_FILL == 0.0
     assert md.RECT_OUTPUT_MODE == "none"
     assert md.DEFAULT_UPSCALE_FACTOR == pytest.approx(10.0 / 3.0)
     assert md.PEAK_WINDOW_START_DAYS_BEFORE_END == 105
     assert md.PEAK_WINDOW_END_DAYS_BEFORE_END == 74
+    assert md.DRY_WINDOW_START_DAYS_BEFORE_END == 30
 
 
 def test_delineation_window_peak_relative_to_season_end() -> None:
     # Default Rabi season -> the tuned Jan15-Feb15 peak window.
-    assert md._delineation_window("2025-09-01", "2026-04-30") == ("2026-01-15", "2026-02-15")
+    assert cb_delineate._delineation_window("2025-09-01", "2026-04-30") == ("2026-01-15", "2026-02-15")
     # A season that is already exactly the peak window falls back to itself.
-    assert md._delineation_window("2026-01-15", "2026-02-15") == ("2026-01-15", "2026-02-15")
+    assert cb_delineate._delineation_window("2026-01-15", "2026-02-15") == ("2026-01-15", "2026-02-15")
     # Shorter season ending 2026-03-31: clamped into the season.
-    assert md._delineation_window("2025-10-01", "2026-03-31") == ("2025-12-16", "2026-01-16")
-    assert md._delineation_window("2026-01-01", "2026-03-31") == ("2026-01-01", "2026-01-16")
+    assert cb_delineate._delineation_window("2025-10-01", "2026-03-31") == ("2025-12-16", "2026-01-16")
+    assert cb_delineate._delineation_window("2026-01-01", "2026-03-31") == ("2026-01-01", "2026-01-16")
+
+
+def test_dry_window_ends_at_season_end() -> None:
+    # Default Rabi season -> 31-day median ending at season_end.
+    assert cb_delineate._dry_window("2025-09-01", "2026-04-30") == ("2026-03-31", "2026-04-30")
+    # Season exactly the dry window -> itself.
+    assert cb_delineate._dry_window("2026-03-31", "2026-04-30") == ("2026-03-31", "2026-04-30")
+    # Shorter season: clamped into the season (full-season fallback).
+    assert cb_delineate._dry_window("2026-04-10", "2026-04-30") == ("2026-04-10", "2026-04-30")
+    assert cb_delineate._dry_window("2026-01-01", "2026-03-31") == ("2026-03-01", "2026-03-31")
 
 
 def test_upscale_bands_and_transform() -> None:
     bands = np.random.default_rng(0).random((3, 4, 5), dtype=np.float32)
-    up = md._upscale_bands(bands, 3.0)
+    up = cb_imagery._upscale_bands(bands, 3.0)
     assert up.shape == (3, 12, 15)
     assert up.dtype == np.float32
-    same = md._upscale_bands(bands, 1.0)
+    same = cb_imagery._upscale_bands(bands, 1.0)
     assert np.array_equal(same, bands)
     tr = Affine(10, 0, 500000, 0, -10, 2500000)
-    scaled = md._scale_transform(tr, 3.0)
+    scaled = cb_imagery._scale_transform(tr, 3.0)
     assert scaled.a == pytest.approx(10 / 3) and scaled.e == pytest.approx(-10 / 3)
     assert scaled.c == 500000 and scaled.f == 2500000
 
 
-def test_delineate_uses_peak_window_and_upscaled_grid(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict = {}
+def test_delineate_uses_peak_and_dry_windows_and_upscaled_grid(monkeypatch: pytest.MonkeyPatch) -> None:
+    downloads: list = []
+    prob_calls: list = []
     transform = Affine(8.983152841195215e-05, 0, 72.0, 0, -8.983152841195215e-05, 22.5)
 
     def fake_download(aoi, start, end):
-        seen.update(download=(start, end))
+        downloads.append((start, end))
         bands = np.full((3, 30, 30), 0.25, dtype=np.float32)
         return bands, transform, "EPSG:4326"
 
     def fake_boundary(bands, norm=None, model=None, **kw):
-        seen.update(bands_shape=tuple(bands.shape), norm=norm,
-                    origin_col=kw.get("origin_col"), origin_row=kw.get("origin_row"))
+        prob_calls.append({
+            "bands_shape": tuple(bands.shape), "norm": norm,
+            "origin_col": kw.get("origin_col"), "origin_row": kw.get("origin_row"),
+        })
         return np.zeros(bands.shape[1:], dtype=np.float32)
 
-    monkeypatch.setattr(md, "download_rgb", fake_download)
-    monkeypatch.setattr(md, "boundary_probability", fake_boundary)
+    monkeypatch.setattr(cb_imagery, "download_rgb", fake_download)
+    monkeypatch.setattr(cb_inference, "boundary_probability", fake_boundary)
     ring = [[72.0005, 22.4970], [72.0020, 22.4970], [72.0020, 22.4990],
             [72.0005, 22.4990], [72.0005, 22.4970]]
     aoi = {"type": "FeatureCollection", "features": [{
@@ -475,17 +507,126 @@ def test_delineate_uses_peak_window_and_upscaled_grid(monkeypatch: pytest.Monkey
         "geometry": {"type": "Polygon", "coordinates": [ring]},
     }]}
     fc = md.delineate_geojson_model(aoi, "2025-09-01", "2026-04-30")
-    # Downloads the peak window (not the full identification season)...
-    assert seen["download"] == ("2026-01-15", "2026-02-15")
-    # ...upscaled x10/3 to the ~3 m model grid, with the default norm.
-    assert seen["bands_shape"] == (3, 100, 100)
-    assert seen["norm"] == md.DEFAULT_NORM
-    # Global-grid origins derived from the UPSCALED transform (a/e divided
-    # by the x10/3 upscale factor; c/f unchanged).
-    assert seen["origin_col"] == round(72.0 / abs(transform.a / md.DEFAULT_UPSCALE_FACTOR))
-    assert seen["origin_row"] == round(22.5 / abs(transform.e / md.DEFAULT_UPSCALE_FACTOR))
+    # Default combine="mean": downloads BOTH windows (peak first, then
+    # dry; neither is the full identification season) and runs the
+    # boundary model once per window composite.
+    assert downloads == [("2026-01-15", "2026-02-15"), ("2026-03-31", "2026-04-30")]
+    assert len(prob_calls) == 2
+    for seen in prob_calls:
+        # ...upscaled x10/3 to the ~3 m model grid, with the default norm.
+        assert seen["bands_shape"] == (3, 100, 100)
+        assert seen["norm"] == md.DEFAULT_NORM
+        # Global-grid origins derived from the UPSCALED transform (a/e divided
+        # by the x10/3 upscale factor; c/f unchanged).
+        assert seen["origin_col"] == round(72.0 / abs(transform.a / md.DEFAULT_UPSCALE_FACTOR))
+        assert seen["origin_row"] == round(22.5 / abs(transform.e / md.DEFAULT_UPSCALE_FACTOR))
     assert fc["type"] == "FeatureCollection"
     assert len(fc["features"]) >= 1
+
+
+# ------------------------------------------------------- window combining
+def _two_block_probs() -> tuple[np.ndarray, np.ndarray]:
+    """Peak/dry probability maps (60x60) over two interior blocks joined
+    by a 3 px corridor that is a barrier (0.9) in peak only.
+
+    At threshold 0.5: max(peak, dry) keeps the corridor as a barrier
+    (2 seeds -> 2 fields); mean(peak, dry) puts the corridor at 0.45
+    (< 0.5), joining the blocks into one seed (357 px interior, below
+    the mega-component split floor) -> 1 field. Peak-only -> 2 fields,
+    dry-only -> 1 field.
+    """
+    peak = np.full((60, 60), 0.9, dtype=np.float32)
+    dry = np.full((60, 60), 0.9, dtype=np.float32)
+    for prob in (peak, dry):
+        prob[12:24, 5:17] = 0.0    # block A (12x12)
+        prob[12:24, 40:52] = 0.0   # block B (12x12)
+    dry[17:20, 17:40] = 0.0        # corridor: open in dry, barrier in peak
+    return peak, dry
+
+
+def _run_two_block_delineation(combine: str):
+    """delineate_geojson on the two-block fixture via injection seams.
+
+    Returns (feature_count, downloads, probability_call_count). The
+    fake probability_fn returns the peak map for the peak window and
+    the dry map for the dry window (keyed on the preceding download).
+    """
+    from pyproj import Transformer
+
+    peak_prob, dry_prob = _two_block_probs()
+    calls: dict = {"downloads": [], "prob": 0, "window": None}
+    transform = Affine(10, 0, 500000, 0, -10, 2500000)  # 18x18 @10m -> 60x60 @3m
+
+    def fake_download(aoi, start, end):
+        calls["downloads"].append((start, end))
+        calls["window"] = "peak" if start == "2026-01-15" else "dry"
+        return np.full((3, 18, 18), 0.25, dtype=np.float32), transform, "EPSG:32643"
+
+    def fake_probability(bands, norm=None, **_kw):
+        assert bands.shape == (3, 60, 60)
+        calls["prob"] += 1
+        # Key the map on the window just downloaded (not call order), so
+        # single-window "dry" mode also gets the dry map.
+        return peak_prob if calls["window"] == "peak" else dry_prob
+
+    to4326 = Transformer.from_crs("EPSG:32643", "EPSG:4326", always_xy=True)
+    ring = [list(to4326.transform(x, y)) for x, y in
+            [(500000, 2499820), (500180, 2499820), (500180, 2500000), (500000, 2500000)]]
+    ring.append(list(ring[0]))
+    aoi = {"type": "FeatureCollection", "features": [{
+        "type": "Feature", "properties": {},
+        "geometry": {"type": "Polygon", "coordinates": [ring]},
+    }]}
+    fc = md.delineate_geojson(aoi, "2025-09-01", "2026-04-30", threshold=0.5,
+                              combine=combine, download_fn=fake_download,
+                              probability_fn=fake_probability)
+    return len(fc["features"]), calls["downloads"], calls["prob"]
+
+
+def test_combined_probability_max_vs_mean_segment_counts() -> None:
+    # max: corridor stays a barrier -> two blocks stay two fields, and
+    # both windows were downloaded + run through the model (peak first).
+    n_max, downloads, n_prob = _run_two_block_delineation("max")
+    assert n_max == 2
+    assert downloads == [("2026-01-15", "2026-02-15"), ("2026-03-31", "2026-04-30")]
+    assert n_prob == 2
+    # mean (the baked default): corridor drops below threshold and
+    # joins the blocks -> a single field.
+    n_mean, downloads, n_prob = _run_two_block_delineation("mean")
+    assert n_mean == 1
+    assert downloads == [("2026-01-15", "2026-02-15"), ("2026-03-31", "2026-04-30")]
+    assert n_prob == 2
+    # Single-window modes make exactly one download + probability call.
+    n_peak, downloads, n_prob = _run_two_block_delineation("peak")
+    assert (n_peak, downloads, n_prob) == (2, [("2026-01-15", "2026-02-15")], 1)
+    n_dry, downloads, n_prob = _run_two_block_delineation("dry")
+    assert (n_dry, downloads, n_prob) == (1, [("2026-03-31", "2026-04-30")], 1)
+
+
+def test_combine_probability_maps_unit() -> None:
+    peak = np.array([[0.9, 0.1]], dtype=np.float32)
+    dry = np.array([[0.0, 0.3]], dtype=np.float32)
+    assert np.allclose(cb_delineate._combine_probability_maps(peak, dry, "max"), [[0.9, 0.3]])
+    assert np.allclose(cb_delineate._combine_probability_maps(peak, dry, "mean"), [[0.45, 0.2]])
+    assert np.allclose(cb_delineate._combine_probability_maps(peak, None, "peak"), peak)
+    assert np.allclose(cb_delineate._combine_probability_maps(None, dry, "dry"), dry)
+    assert cb_delineate._canonical_combine("peak-only") == "peak"
+    assert cb_delineate._canonical_combine("MAX") == "max"
+
+
+def test_unknown_combine_rejected_before_download() -> None:
+    called: list = []
+
+    def fake_download(*a, **k):
+        called.append(1)
+        raise AssertionError("download must not be called for a bad combine mode")
+
+    with pytest.raises(service.MlCropError) as excinfo:
+        md.delineate_geojson(_square_aoi(72.0, 22.5, 0.001), "2025-09-01", "2026-04-30",
+                             combine="bogus", download_fn=fake_download)
+    assert excinfo.value.status_code == 422
+    assert excinfo.value.code == "ML_BAD_INPUT"
+    assert called == []
 
 
 # --------------------------------------------------------------- rectangles
@@ -500,7 +641,7 @@ def test_rectangularize_area_vector_same_area_exact_rectangle() -> None:
     # L-shaped parcel: fill vs its bounding rectangle is well below 1.
     lshape = Polygon([(0, 0), (100, 0), (100, 40), (40, 40), (40, 100), (0, 100)])
     assert _rectangularity(lshape) < 0.9
-    (rect,) = md._rectangularize_polygons([lshape], mode="area-vector")
+    (rect,) = cb_polygonize._rectangularize_polygons([lshape], mode="area-vector")
     assert rect.area == pytest.approx(lshape.area)
     assert _rectangularity(rect) == pytest.approx(1.0)
 
@@ -509,14 +650,14 @@ def test_rectangularize_min_fill_gate_none_and_bad_mode() -> None:
     from shapely.geometry import Polygon
 
     lshape = Polygon([(0, 0), (100, 0), (100, 40), (40, 40), (40, 100), (0, 100)])
-    (kept,) = md._rectangularize_polygons([lshape], min_fill=0.95)
+    (kept,) = cb_polygonize._rectangularize_polygons([lshape], min_fill=0.95)
     assert list(kept.exterior.coords) == list(lshape.exterior.coords)
-    (none_kept,) = md._rectangularize_polygons([lshape], mode="none")
+    (none_kept,) = cb_polygonize._rectangularize_polygons([lshape], mode="none")
     assert list(none_kept.exterior.coords) == list(lshape.exterior.coords)
     with pytest.raises(service.MlCropError):
-        md._rectangularize_polygons([lshape], mode="bogus")
+        cb_polygonize._rectangularize_polygons([lshape], mode="bogus")
     with pytest.raises(service.MlCropError):
-        md._rectangularize_polygons([lshape], min_fill=1.5)
+        cb_polygonize._rectangularize_polygons([lshape], min_fill=1.5)
 
 
 def test_delineate_geojson_model_outputs_rectangles(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -542,8 +683,8 @@ def test_delineate_geojson_model_outputs_rectangles(monkeypatch: pytest.MonkeyPa
         prob[75:115, 95:145] = 0.05  # field D
         return prob
 
-    monkeypatch.setattr(md, "download_rgb", fake_download)
-    monkeypatch.setattr(md, "boundary_probability", fake_boundary)
+    monkeypatch.setattr(cb_imagery, "download_rgb", fake_download)
+    monkeypatch.setattr(cb_inference, "boundary_probability", fake_boundary)
     to4326 = Transformer.from_crs("EPSG:32643", "EPSG:4326", always_xy=True)
     corners_utm = [(500000, 2499640), (500480, 2499640), (500480, 2500000), (500000, 2500000)]
     ring = [list(to4326.transform(x, y)) for x, y in corners_utm]
@@ -558,11 +699,82 @@ def test_delineate_geojson_model_outputs_rectangles(monkeypatch: pytest.MonkeyPa
     assert len(fc["features"]) >= 1
 
     polys4326 = [shape(f["geometry"]) for f in fc["features"]]
-    polys_utm = md._transform_geoms(polys4326, "EPSG:4326", "EPSG:32643")
-    _g4326, geom_utm, _utm, _area_ha = md._parse_aoi(aoi)
+    polys_utm = cb_polygonize._transform_geoms(polys4326, "EPSG:4326", "EPSG:32643")
+    _g4326, geom_utm, _utm, _area_ha = cb_imagery._parse_aoi(aoi)
     min_area_m2 = 0.15 * 10000.0  # delineate default: max(0.1, 0.15*1.0) ha
     interior = [p for p in polys_utm
                 if float(p.area) >= min_area_m2 and geom_utm.boundary.distance(p) > 5.0]
     assert interior, "expected at least one interior (non-AOI-boundary) parcel"
     for p in interior:
         assert _rectangularity(p) >= 0.95, f"interior parcel not rectangular: {_rectangularity(p):.3f}"
+
+
+# ------------------------------------------------- DelAnyFlow post-processing
+def test_morph_clean_labels_cleaves_bridge_and_splits_regions() -> None:
+    # One label = big square (30x30) joined by a 1 px bridge to a small
+    # square (10x10), with label 2 abutting the small square. Erosion
+    # cleaves the bridge; the largest component (big square, ~89% of the
+    # label) is retained and restored, and the orphaned bridge+small
+    # square is absorbed into its longest-border neighbour (label 2).
+    labels = np.zeros((50, 80), dtype=np.int32)
+    labels[10:40, 10:40] = 1        # big square
+    labels[24, 40:50] = 1           # 1 px bridge
+    labels[19:29, 50:60] = 1        # small square
+    labels[19:29, 60:70] = 2        # neighbour abutting the small square
+
+    cleaned = cb.morph_clean_labels(labels, min_area_px=10)
+
+    assert int(cleaned[25, 25]) == 1        # big square centre stays label 1
+    assert int(cleaned[24, 55]) == 2        # small square absorbed into label 2
+    assert int(cleaned[24, 45]) == 2        # bridge pixel no longer label 1
+    assert int((cleaned == 1).sum()) == 30 * 30  # exactly the big square restored
+    # Label 1 no longer connects the two squares (no label-1 pixel past x=40).
+    assert not (cleaned[:, 40:] == 1).any()
+
+
+def test_morph_clean_labels_below_remaining_threshold_absorbed() -> None:
+    # Equal dumbbell: erosion keeps only one square (~50% < 0.8 remaining),
+    # so the whole label is discarded as an instance and -- instead of
+    # being dropped -- absorbed into its longest-border neighbour (label 2
+    # below), preserving partition coverage.
+    labels = np.zeros((40, 60), dtype=np.int32)
+    labels[5:25, 5:25] = 1          # square A
+    labels[14, 25:35] = 1           # 1 px bridge
+    labels[5:25, 35:55] = 1         # square B
+    labels[25:35, 5:55] = 2         # neighbour along both bottom edges
+
+    cleaned = cb.morph_clean_labels(labels, min_area_px=10)
+
+    assert not (cleaned == 1).any()
+    assert int(cleaned[15, 15]) == 2
+    assert int(cleaned[15, 45]) == 2
+    assert int((cleaned > 0).sum()) == int((labels > 0).sum())  # coverage kept
+
+
+def test_anchor_guided_simplify_shared_boundary_identical() -> None:
+    # Two adjacent polygons sharing a kinked edge with several vertices.
+    # After anchor-guided simplification the shared edge must carry
+    # identical coordinates in both polygons (reversed), with no
+    # gap/overlap: union is the full 100x100 square, intersection is
+    # the shared edge only (zero area).
+    from shapely.geometry import Polygon
+
+    shared = [(50.0, 0.0), (54.0, 25.0), (58.0, 50.0), (54.0, 75.0), (50.0, 100.0)]
+    left = Polygon([(0.0, 0.0)] + shared + [(0.0, 100.0)])
+    right = Polygon([(100.0, 0.0), (100.0, 100.0)] + list(reversed(shared)))
+
+    out = cb.anchor_guided_simplify([left, right], tolerance_m=5.0)
+
+    assert len(out) == 2
+    assert all(p.is_valid for p in out)
+    assert float(out[0].union(out[1]).area) == pytest.approx(10000.0)
+    assert float(out[0].intersection(out[1]).area) == pytest.approx(0.0)
+
+    def _without_closing(coords):
+        coords = list(coords)
+        return coords[:-1] if len(coords) > 1 and coords[0] == coords[-1] else coords
+
+    left_shared = [c for c in _without_closing(out[0].exterior.coords) if c[0] >= 50.0]
+    right_shared = [c for c in _without_closing(out[1].exterior.coords) if c[0] < 100.0]
+    assert left_shared, "expected shared-edge vertices on the left polygon"
+    assert right_shared == list(reversed(left_shared))
