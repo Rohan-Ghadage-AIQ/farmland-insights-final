@@ -200,6 +200,14 @@ export function AppShell({
         <header className="flex h-(--topbar-height) shrink-0 items-center gap-1 border-b border-border bg-surface px-3 sm:gap-2 sm:px-4">
           <Brand />
           <div className="min-w-2 flex-1" />
+          <a
+            href="/ml-clusters"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="border-border bg-surface-muted text-fg hover:bg-border inline-flex items-center rounded-control border px-3 py-1.5 text-sm font-medium"
+          >
+            Crop clusters ↗
+          </a>
           {healthSlot}
           {userSlot}
           <ThemeToggle />

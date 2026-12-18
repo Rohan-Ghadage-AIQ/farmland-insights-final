@@ -7,7 +7,7 @@ import {
   unknownError,
   parseApiError,
 } from '@/api';
-import { shouldRetryQuery } from './retry';
+import { shouldRetryAuthMutation, shouldRetryQuery } from './retry';
 
 async function errorWithStatus(status: number) {
   return parseApiError(new Response('{}', { status }));
@@ -44,5 +44,27 @@ describe('shouldRetryQuery', () => {
 
   it('does not retry things that are not ApiErrors (programming errors)', () => {
     expect(shouldRetryQuery(0, new Error('boom'))).toBe(false);
+  });
+});
+
+describe('shouldRetryAuthMutation', () => {
+  it('retries a timeout exactly once', () => {
+    expect(shouldRetryAuthMutation(0, timeoutError(120_000))).toBe(true);
+    expect(shouldRetryAuthMutation(1, timeoutError(120_000))).toBe(false);
+  });
+
+  it('never retries auth or validation failures, which a retry cannot fix', async () => {
+    expect(shouldRetryAuthMutation(0, authError())).toBe(false);
+    expect(shouldRetryAuthMutation(0, await errorWithStatus(422))).toBe(false);
+    expect(shouldRetryAuthMutation(0, await errorWithStatus(400))).toBe(false);
+    expect(shouldRetryAuthMutation(0, await errorWithStatus(404))).toBe(false);
+  });
+
+  it('never retries other transient kinds (timeout only)', async () => {
+    expect(shouldRetryAuthMutation(0, networkError())).toBe(false);
+    expect(shouldRetryAuthMutation(0, await errorWithStatus(503))).toBe(false);
+    expect(shouldRetryAuthMutation(0, abortedError())).toBe(false);
+    expect(shouldRetryAuthMutation(0, unknownError('bad body', 200))).toBe(false);
+    expect(shouldRetryAuthMutation(0, new Error('boom'))).toBe(false);
   });
 });

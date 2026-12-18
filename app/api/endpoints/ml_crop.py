@@ -88,6 +88,57 @@ def ml_predict_geojson(req: dict[str, Any], top_k: int = Query(3, ge=1, le=10)) 
         raise AssertionError  # unreachable
 
 
+@router.post("/ml/cluster-geojson", dependencies=AUTH)
+def ml_cluster_geojson(req: dict[str, Any]) -> dict[str, Any]:
+    """Classify + cluster field polygons via Earth Engine for a season window.
+
+    Body: {"geojson": <FeatureCollection>, "seasonStart", "seasonEnd",
+    "includePixels", "topK"} or a bare FeatureCollection (defaults:
+    2025-09-01..2026-04-30, field member only, topK 3).
+    """
+    try:
+        if isinstance(req, dict) and isinstance(req.get("geojson"), dict):
+            geojson = req["geojson"]
+            season_start = req.get("seasonStart") or ml_crop_service.CLUSTER_SEASON_START
+            season_end = req.get("seasonEnd") or ml_crop_service.CLUSTER_SEASON_END
+            include_pixels = bool(req.get("includePixels", False))
+            raw_top = req.get("topK", 3)
+            top_k = int(raw_top) if raw_top is not None else 3
+        else:
+            geojson = req
+            season_start = ml_crop_service.CLUSTER_SEASON_START
+            season_end = ml_crop_service.CLUSTER_SEASON_END
+            include_pixels = False
+            top_k = 3
+    except MlCropError as exc:
+        _raise_http(exc)
+        raise AssertionError  # unreachable
+    except (TypeError, ValueError) as exc:
+        _raise_http(MlCropError(422, "ML_BAD_INPUT", f"Invalid cluster request: {exc}"))
+        raise AssertionError  # unreachable
+    try:
+        return ml_crop_service.cluster_geojson(
+            geojson,
+            season_start=str(season_start),
+            season_end=str(season_end),
+            include_pixels=include_pixels,
+            top_k=top_k,
+        )
+    except MlCropError as exc:
+        _raise_http(exc)
+        raise AssertionError  # unreachable
+
+
+@router.get("/ml/sample-farms", dependencies=AUTH)
+def ml_sample_farms() -> dict[str, Any]:
+    """Bundled Dhandhuka sample farms (451 polygons) as a FeatureCollection."""
+    try:
+        return ml_crop_service.sample_farms_geojson()
+    except MlCropError as exc:
+        _raise_http(exc)
+        raise AssertionError  # unreachable
+
+
 @router.post("/ml/predict-geojson-file", dependencies=AUTH)
 async def ml_predict_geojson_file(
     file: UploadFile = File(...),

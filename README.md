@@ -55,12 +55,28 @@ Other endpoints:
   model (field XGBoost + TempCNN + pixel XGBoost, 10 Rabi classes, 63.0% held-out accuracy; 83.3% at
   confidence ≥ 0.8). `GET /ml/meta`, `GET /ml/report` (held-out metrics), `POST /ml/predict` (JSON
   series), `POST /ml/predict-upload` (signature CSV + optional pixel `.npz`), `POST /ml/predict-demo`
-  (bundled held-out fields) and `POST /ml/predict-geojson` (field polygons via Earth Engine; needs EE
-  credentials/`GEE_PROJECT`). Artifacts live in `app/ml_data/`; refresh them from the source project
+  (bundled held-out fields), `POST /ml/predict-geojson` (single field polygons via Earth Engine;
+  needs EE credentials/`GEE_PROJECT`) and `POST /ml/cluster-geojson` (many farms at once: hybrid —
+  ensemble prediction per farm plus signature clustering, where the signature is indices incl.
+  Sentinel-1 + phenology clustered with PCA+KMeans). `GET /ml/sample-farms` serves the 451 bundled
+  Dhandhuka farms. Clustering is automatic (cap 12) with a coverage guarantee: every crop with at
+  least `max(5, 2% of farms)` predicted farms gets a named cluster, named by mean model probability
+  with agreement % shown against the per-farm predictions. The cluster flow uses **core-only
+  signatures**: source polygons are coarse (median 5 vertices), so each farm is eroded adaptively
+  (18% of its equivalent side, 15–40m) and the largest inscribed square core is sampled, so
+  neighbour strips don't contaminate crop calls; single-farm `/ml/predict-geojson` is unchanged
+  (10m inner buffer). Artifacts live in `app/ml_data/`; refresh them from the source project
   with `scripts/import_ml_model.py`. The service lazy-loads and falls back to the field-only bundle
   when torch is unavailable, so the API boots without ML deps. In the UI, **Download ML crop report**
   (Results panel) downloads separate ML pages that include the current field/crop/period from the
-  existing report on page 1.
+  existing report on page 1. The model itself is unchanged (weights/architecture/training untouched;
+  only the inference season window shifted).
+  - **Crop-cluster map (`/ml-clusters`, new tab):** open via the top-bar **Crop clusters ↗** link
+    (also Results → **Open crop-cluster map ↗**). Run: `start-app.bat` → sign in (any email, dev) →
+    **Crop clusters ↗** → **Load Dhandhuka farms (451)** → **Run identification** (~2 min full;
+    First-50 quick preview is faster; the server caches repeats). Legend selection: click a crop to
+    highlight all its clusters (others dim), click a cluster to show only it, and **Select all**
+    resets; a farm popup shows its cluster crop vs this-farm crop.
 
 ## NDVI history (database and worker)
 
@@ -116,7 +132,8 @@ every colour-scale map.
     of every parameter (average, lowest and highest cell) and the values of every cell. Many pages.
   - "Download ML crop report" is the separate one-page ML report: the crop type the ML model
     identifies for this field (with confidence), plus the field's crop/period/grid from the
-    analysis above. Nothing else.
+    analysis above. Nothing else. For many farms at once, use the separate crop-cluster map
+    (`/ml-clusters`, top-bar **Crop clusters ↗**) instead — see the ML bullet above.
 
   "Other downloads" has "Download map data (GeoJSON)", "Download table (CSV)" and "Download map
   picture (PNG)".

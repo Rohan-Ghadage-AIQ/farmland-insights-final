@@ -2,10 +2,12 @@ import type { ApiClient } from './client';
 import {
   analysisResponseSchema,
   authTokenResponseSchema,
+  farmCollectionSchema,
   forecastResponseSchema,
   healthResponseSchema,
   historyBuildResponseSchema,
   historyInfoSchema,
+  mlClusterResultSchema,
   mlMetaSchema,
   mlPredictionResultSchema,
   mlReportSchema,
@@ -14,12 +16,14 @@ import {
   type AnalysisRequest,
   type AnalysisResponse,
   type AuthTokenResponse,
+  type FarmCollection,
   type ForecastRequest,
   type ForecastResponse,
   type HealthResponse,
   type HistoryBuildResponse,
   type HistoryInfo,
   type HistoryRequest,
+  type MlClusterResult,
   type MlMeta,
   type MlPredictionResult,
   type MlReport,
@@ -36,6 +40,12 @@ import {
  * elapsed time and a Cancel button rather than pretending to know progress.
  */
 export const ANALYZE_TIMEOUT_MS = 180_000;
+/**
+ * Auth requests share the default client timeout, but while the backend is busy (ML cluster
+ * identification / torch warm-up) the dev token endpoint can exceed 30s, surfacing as a
+ * spurious "request took too long" on sign-in. Two minutes covers a cold, busy backend.
+ */
+export const AUTH_TIMEOUT_MS = 120_000;
 /** Listing passes is one Earth Engine query, but cold starts can take a while. */
 export const SATELLITE_DATES_TIMEOUT_MS = 60_000;
 /** One weather request; Open-Meteo answers in a second or two. */
@@ -44,6 +54,8 @@ export const FORECAST_TIMEOUT_MS = 30_000;
 export const HISTORY_TIMEOUT_MS = 30_000;
 /** ML report/meta are local reads; the demo prediction loads the ensemble on first use. */
 export const ML_TIMEOUT_MS = 180_000;
+/** Clustering extracts a full season for every farm, so it runs for minutes, not seconds. */
+export const ML_CLUSTER_TIMEOUT_MS = 900_000;
 
 export interface Endpoints {
   health(signal?: AbortSignal): Promise<HealthResponse>;
@@ -69,6 +81,14 @@ export interface Endpoints {
   mlDemo(signal?: AbortSignal): Promise<MlPredictionResult>;
   /** Identify the crop of drawn field polygons via Earth Engine extraction + ensemble. */
   mlGeojson(geojson: unknown, signal?: AbortSignal): Promise<MlPredictionResult>;
+  /** Identify and cluster many farms by crop over a Rabi season window. */
+  mlCluster(
+    geojson: unknown,
+    opts?: { seasonStart?: string; seasonEnd?: string; includePixels?: boolean },
+    signal?: AbortSignal,
+  ): Promise<MlClusterResult>;
+  /** The bundled sample farms (Dhandhuka, 451 polygons) to identify and cluster. */
+  mlSampleFarms(signal?: AbortSignal): Promise<FarmCollection>;
 }
 
 /** Spreads `signal` only when defined (exactOptionalPropertyTypes). */
@@ -93,6 +113,7 @@ export function createEndpoints(client: ApiClient): Endpoints {
         body,
         schema: authTokenResponseSchema,
         auth: false,
+        timeoutMs: AUTH_TIMEOUT_MS,
         ...withSignal(signal),
       }),
     token: (body, signal) =>
@@ -102,12 +123,14 @@ export function createEndpoints(client: ApiClient): Endpoints {
         body,
         schema: authTokenResponseSchema,
         auth: false,
+        timeoutMs: AUTH_TIMEOUT_MS,
         ...withSignal(signal),
       }),
     whoami: (signal) =>
       client.request({
         path: '/api/v1/auth/whoami',
         schema: whoAmIResponseSchema,
+        timeoutMs: AUTH_TIMEOUT_MS,
         ...withSignal(signal),
       }),
     analyze: (body, signal) =>
@@ -183,6 +206,28 @@ export function createEndpoints(client: ApiClient): Endpoints {
         path: '/api/v1/ml/predict-geojson',
         body: { geojson },
         schema: mlPredictionResultSchema,
+        timeoutMs: ML_TIMEOUT_MS,
+        ...withSignal(signal),
+      }),
+    mlCluster: (geojson, opts, signal) =>
+      client.request({
+        method: 'POST',
+        path: '/api/v1/ml/cluster-geojson',
+        body: {
+          geojson,
+          seasonStart: opts?.seasonStart ?? '2025-09-01',
+          seasonEnd: opts?.seasonEnd ?? '2026-04-30',
+          includePixels: opts?.includePixels ?? false,
+          topK: 3,
+        },
+        schema: mlClusterResultSchema,
+        timeoutMs: ML_CLUSTER_TIMEOUT_MS,
+        ...withSignal(signal),
+      }),
+    mlSampleFarms: (signal) =>
+      client.request({
+        path: '/api/v1/ml/sample-farms',
+        schema: farmCollectionSchema,
         timeoutMs: ML_TIMEOUT_MS,
         ...withSignal(signal),
       }),

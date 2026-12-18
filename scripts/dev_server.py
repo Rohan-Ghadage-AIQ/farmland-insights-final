@@ -60,10 +60,10 @@ def health() -> dict:
 
 @app.post("/api/v1/auth/token")
 @app.post("/api/v1/auth/register")
-def issue_token(body: _Credentials | None = None) -> dict:
+async def issue_token(body: _Credentials | None = None) -> dict:
     return _session(body.email if body else "dev@example.com")
 
 
 @app.get("/api/v1/auth/whoami")
-def whoami() -> dict:
+async def whoami() -> dict:
     return {"user_id": "u_dev", "email": "dev@example.com", "active_org_id": None}

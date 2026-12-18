@@ -19,7 +19,9 @@ export default defineConfig(({ mode }) => {
   // The backend has no CORS middleware (docs/API_CONTRACT.md), so the browser always
   // calls same-origin relative URLs and the dev server forwards them.
   const proxy = {
-    '/api': { target, changeOrigin: true },
+    // ML cluster requests run for minutes (client allows 15 min); keep the proxy from
+    // cutting them off. /health stays on the defaults.
+    '/api': { target, changeOrigin: true, timeout: 960_000, proxyTimeout: 960_000 },
     '/health': { target, changeOrigin: true },
   };
 

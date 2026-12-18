@@ -1,4 +1,4 @@
-﻿export { shouldRetryQuery } from './retry';
+﻿export { shouldRetryAuthMutation, shouldRetryQuery } from './retry';
 export { useAnalyzeMutation } from './use-analyze-mutation';
 export { useRegisterMutation, type RegisterVariables } from './use-register-mutation';
 export { useRenewSessionMutation } from './use-renew-session-mutation';

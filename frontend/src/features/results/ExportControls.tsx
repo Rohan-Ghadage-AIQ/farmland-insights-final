@@ -388,6 +388,15 @@ export function ExportControls({
         >
           {mlBusy ? 'Preparing ML report…' : 'Download ML crop report'}
         </Button>
+        <Button
+          variant="secondary"
+          size="md"
+          onClick={() => {
+            window.open('/ml-clusters', '_blank', 'noopener');
+          }}
+        >
+          Open crop-cluster map ↗
+        </Button>
         {mlLine === null ? null : (
           <span className="text-sm text-fg-muted" role="status">
             {mlLine}

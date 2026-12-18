@@ -24,9 +24,11 @@ export {
 } from './errors';
 export {
   ANALYZE_TIMEOUT_MS,
+  AUTH_TIMEOUT_MS,
   createEndpoints,
   FORECAST_TIMEOUT_MS,
   HISTORY_TIMEOUT_MS,
+  ML_CLUSTER_TIMEOUT_MS,
   ML_TIMEOUT_MS,
   SATELLITE_DATES_TIMEOUT_MS,
   type Endpoints,
@@ -36,6 +38,7 @@ export { apiClient, endpoints } from './instance';
 export {
   analysisResponseSchema,
   authTokenResponseSchema,
+  farmCollectionSchema,
   forecastAdviceSchema,
   forecastResponseSchema,
   gridFeatureSchema,
@@ -44,6 +47,7 @@ export {
   historyInfoSchema,
   imageLayerSchema,
   imageryInfoSchema,
+  mlClusterResultSchema,
   mlMetaSchema,
   mlPredictionResultSchema,
   mlReportSchema,
@@ -58,6 +62,7 @@ export {
   type AnalysisResponse,
   type AuthTokenResponse,
   type CropCategory,
+  type FarmCollection,
   type ForecastAdvice,
   type ForecastRequest,
   type ForecastResponse,
@@ -68,6 +73,7 @@ export {
   type HistoryRequest,
   type ImageLayer,
   type ImageryInfo,
+  type MlClusterResult,
   type MlMeta,
   type MlPredictionResult,
   type MlReport,

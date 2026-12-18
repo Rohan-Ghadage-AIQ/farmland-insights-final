@@ -1,0 +1,796 @@
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+} from 'react';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import {
+  Map as MapLibreMap,
+  NavigationControl,
+  Popup,
+  setWorkerUrl,
+  type ExpressionSpecification,
+  type GeoJSONSource,
+  type MapLayerMouseEvent,
+} from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import {
+  endpoints,
+  farmCollectionSchema,
+  isApiError,
+  userMessage,
+  type FarmCollection,
+  type MlClusterResult,
+} from '@/api';
+import { Button } from '@/components/ui';
+import { ESRI_ATTRIBUTION, ESRI_IMAGERY_URL, ESRI_MAX_ZOOM } from '../map/basemap';
+import { downloadText } from '../results/download';
+import { escapeHtml } from '../results/report-html';
+import { buildClusterReport, clusterReportFilename } from './cluster-report';
+import { groupClustersByCrop, isAllSelected, toggleAllCrops, toggleCrop } from './legend-model';
+
+const BASEMAP_ID = 'ml-basemap';
+const FARMS_SOURCE_ID = 'ml-farms';
+const FARMS_FILL_ID = 'ml-farms-fill';
+const FARMS_OUTLINE_ID = 'ml-farms-outline';
+
+const FALLBACK_COLOR = '#8a968d';
+const GREY_FILL = '#8a968d';
+const GREY_OUTLINE = '#6b7280';
+const DARK_OUTLINE = '#111827';
+
+// Roughly Dhandhuka, Gujarat: where the bundled sample farms are.
+const DEFAULT_CENTER: [number, number] = [72.78, 22.28];
+const DEFAULT_ZOOM = 11;
+
+const COLOUR_EXPRESSION: ExpressionSpecification = ['coalesce', ['get', 'color'], FALLBACK_COLOR];
+
+/** Crop names of a result, in first-appearance order. */
+function allCropsOf(result: MlClusterResult | null): readonly string[] {
+  if (result === null) return [];
+  return [...new Set(result.clusters.map((cluster) => cluster.crop))];
+}
+
+/** Highlighted crops at full strength; every unchecked crop is dimmed to near-invisible. */
+function selectionFillOpacity(
+  selectedCrops: ReadonlySet<string>,
+  allCrops: readonly string[],
+  coloured: boolean,
+): number | ExpressionSpecification {
+  if (!coloured) return 0.18;
+  if (allCrops.length === 0 || isAllSelected(selectedCrops, allCrops)) return 0.55;
+  return [
+    'case',
+    ['in', ['get', 'clusterCrop'], ['literal', [...selectedCrops]]],
+    0.9,
+    0.07,
+  ] as ExpressionSpecification;
+}
+
+function selectionLineWidth(
+  selectedCrops: ReadonlySet<string>,
+  allCrops: readonly string[],
+  coloured: boolean,
+): number | ExpressionSpecification {
+  if (!coloured) return 1.5;
+  if (allCrops.length === 0 || isAllSelected(selectedCrops, allCrops)) return 1.5;
+  return [
+    'case',
+    ['in', ['get', 'clusterCrop'], ['literal', [...selectedCrops]]],
+    2.4,
+    0.8,
+  ] as ExpressionSpecification;
+}
+
+function applySelectionPaint(
+  map: MapLibreMap,
+  coloured: boolean,
+  selectedCrops: ReadonlySet<string>,
+  allCrops: readonly string[],
+): void {
+  try {
+    map.setPaintProperty(FARMS_FILL_ID, 'fill-color', coloured ? COLOUR_EXPRESSION : GREY_FILL);
+    map.setPaintProperty(
+      FARMS_FILL_ID,
+      'fill-opacity',
+      selectionFillOpacity(selectedCrops, allCrops, coloured),
+    );
+    map.setPaintProperty(
+      FARMS_OUTLINE_ID,
+      'line-width',
+      selectionLineWidth(selectedCrops, allCrops, coloured),
+    );
+    map.setPaintProperty(FARMS_OUTLINE_ID, 'line-color', coloured ? DARK_OUTLINE : GREY_OUTLINE);
+  } catch {
+    // Layers may not be installed yet; applyData re-runs once they are.
+  }
+}
+
+const PAGE_ANIMATIONS = `
+@keyframes ml-fade-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes ml-slide-in{from{opacity:0;transform:translateX(-14px)}to{opacity:1;transform:translateX(0)}}
+.ml-fade-up{animation:ml-fade-up .45s cubic-bezier(.22,1,.36,1) both}
+.ml-slide-in{animation:ml-slide-in .5s cubic-bezier(.22,1,.36,1) both}
+@media (prefers-reduced-motion: reduce){.ml-fade-up,.ml-slide-in{animation:none}}
+`;
+
+const EMPTY_COLLECTION = { type: 'FeatureCollection', features: [] };
+
+type GeoJsonData = Parameters<GeoJSONSource['setData']>[0];
+
+function toMapData(data: unknown): GeoJsonData {
+  return data as GeoJsonData;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const isGeoJsonSource = (source: unknown): source is GeoJSONSource =>
+  typeof source === 'object' &&
+  source !== null &&
+  'type' in source &&
+  source.type === 'geojson' &&
+  'setData' in source;
+
+function pct(value: number): string {
+  return `${String(Math.round(value * 100))}%`;
+}
+
+function stringProp(props: Record<string, unknown>, key: string): string | undefined {
+  const value = props[key];
+  if (typeof value === 'string' && value !== '') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
+function numberProp(props: Record<string, unknown>, key: string): number | undefined {
+  const value = props[key];
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The map-creation outcome, held outside React like the main map's controller:
+ * creation fails inside an effect, and the failure is published to subscribers
+ * instead of calling setState synchronously in that effect.
+ */
+interface MapErrorStore {
+  fail(message: string): void;
+  // Property signatures (not methods): they are handed to useSyncExternalStore unbound.
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getSnapshot: () => string | null;
+}
+
+function createMapErrorStore(): MapErrorStore {
+  const listeners = new Set<() => void>();
+  let message: string | null = null;
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => message,
+    fail(next) {
+      if (message === next) return;
+      message = next;
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
+interface Bbox {
+  readonly minLng: number;
+  readonly minLat: number;
+  readonly maxLng: number;
+  readonly maxLat: number;
+}
+
+/** Bounds of every position in every feature geometry, or null when there are none. */
+function bboxOf(collection: FarmCollection): Bbox | null {
+  let bbox: Bbox | null = null;
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      const first: unknown = node[0];
+      const second: unknown = node[1];
+      if (
+        typeof first === 'number' &&
+        typeof second === 'number' &&
+        Number.isFinite(first) &&
+        Number.isFinite(second)
+      ) {
+        bbox =
+          bbox === null
+            ? { minLng: first, minLat: second, maxLng: first, maxLat: second }
+            : {
+                minLng: Math.min(bbox.minLng, first),
+                minLat: Math.min(bbox.minLat, second),
+                maxLng: Math.max(bbox.maxLng, first),
+                maxLat: Math.max(bbox.maxLat, second),
+              };
+        return;
+      }
+      for (const item of node) visit(item);
+      return;
+    }
+    if (isRecord(node)) {
+      for (const value of Object.values(node)) visit(value);
+    }
+  };
+  for (const feature of collection.features) {
+    const geometry: unknown = feature.geometry;
+    if (geometry !== undefined) visit(geometry);
+  }
+  return bbox;
+}
+
+/**
+ * Standalone multi-farm crop identification: load the bundled Dhandhuka farms
+ * (or upload a GeoJSON of farms), run the cluster identification, and see each
+ * farm coloured by its predicted crop cluster, with the cluster legend.
+ */
+export function MlClustersPage() {
+  const fileInputId = useId();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<MapLibreMap | null>(null);
+  const farmsRef = useRef<FarmCollection | null>(null);
+  const resultRef = useRef<MlClusterResult | null>(null);
+  const selectionRef = useRef<ReadonlySet<string>>(new Set());
+
+  const [farms, setFarms] = useState<FarmCollection | null>(null);
+  const [result, setResult] = useState<MlClusterResult | null>(null);
+  const [loadingSample, setLoadingSample] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [farmLimit, setFarmLimit] = useState<string>('all');
+  const [selectedCrops, setSelectedCrops] = useState<ReadonlySet<string>>(new Set());
+  const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [mapErrorStore] = useState(createMapErrorStore);
+  const mapError = useSyncExternalStore(mapErrorStore.subscribe, mapErrorStore.getSnapshot);
+
+  /** Puts the latest farms (grey) or clustered result (coloured) on the map and frames it. */
+  const applyData = useCallback((map: MapLibreMap): void => {
+    const source: unknown = map.getSource(FARMS_SOURCE_ID);
+    if (!isGeoJsonSource(source)) return;
+    const currentResult = resultRef.current;
+    const data = currentResult?.geojson ?? farmsRef.current;
+    if (data === null) {
+      void source.setData(toMapData(EMPTY_COLLECTION));
+      return;
+    }
+    void source.setData(toMapData(data));
+    applySelectionPaint(
+      map,
+      currentResult !== null,
+      selectionRef.current,
+      allCropsOf(currentResult),
+    );
+    const bbox = bboxOf(data);
+    if (bbox !== null) {
+      map.fitBounds(
+        [
+          [bbox.minLng, bbox.minLat],
+          [bbox.maxLng, bbox.maxLat],
+        ],
+        { padding: 24, maxZoom: 18 },
+      );
+    }
+  }, []);
+
+  const onFarmClick = useCallback((event: MapLayerMouseEvent): void => {
+    const map = mapRef.current;
+    const feature = event.features?.[0];
+    if (map === null || feature === undefined) return;
+    const rawProps: unknown = feature.properties;
+    const props = isRecord(rawProps) ? rawProps : {};
+    const farmId = stringProp(props, 'farm_id') ?? stringProp(props, 'field_id');
+    const prediction =
+      farmId === undefined
+        ? undefined
+        : resultRef.current?.predictions.find((entry) => entry.field_id === farmId);
+    const farmIdText = farmId ?? prediction?.field_id ?? '—';
+    const clusterText =
+      stringProp(props, 'cluster') ?? stringProp(props, 'cluster_id') ?? prediction?.cluster ?? '—';
+    const cropText =
+      stringProp(props, 'crop') ??
+      stringProp(props, 'predicted') ??
+      stringProp(props, 'clusterCrop') ??
+      prediction?.predicted ??
+      prediction?.clusterCrop ??
+      '—';
+    const confidence = numberProp(props, 'confidence') ?? prediction?.confidence;
+    const confidenceText = confidence === undefined ? '—' : pct(confidence);
+    const clusterCrop = stringProp(props, 'clusterCrop') ?? prediction?.clusterCrop ?? cropText;
+    const mixed = clusterCrop !== cropText && prediction !== undefined;
+    const html =
+      `<div>` +
+      `<p><strong>Farm ${escapeHtml(farmIdText)}</strong></p>` +
+      `<p>Cluster ${escapeHtml(clusterText)} — ${escapeHtml(clusterCrop)}</p>` +
+      `<p>This farm: ${escapeHtml(cropText)} (${escapeHtml(confidenceText)})</p>` +
+      (mixed ? `<p><em>Individual call differs from its cluster.</em></p>` : '') +
+      `</div>`;
+    new Popup({ closeButton: true }).setLngLat(event.lngLat).setHTML(html).addTo(map);
+  }, []);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (container === null) return undefined;
+    let map: MapLibreMap;
+    try {
+      try {
+        setWorkerUrl(workerUrl);
+      } catch {
+        // The default worker loading still applies.
+      }
+      map = new MapLibreMap({
+        container,
+        style: {
+          version: 8,
+          sources: {
+            [BASEMAP_ID]: {
+              type: 'raster',
+              tiles: [ESRI_IMAGERY_URL],
+              tileSize: 256,
+              maxzoom: ESRI_MAX_ZOOM,
+              attribution: ESRI_ATTRIBUTION,
+            },
+          },
+          layers: [{ id: BASEMAP_ID, type: 'raster', source: BASEMAP_ID }],
+        },
+        center: DEFAULT_CENTER,
+        zoom: DEFAULT_ZOOM,
+        attributionControl: { compact: true },
+        dragRotate: false,
+        maxPitch: 0,
+      });
+    } catch {
+      mapErrorStore.fail(
+        'The map could not be loaded because WebGL is unavailable in this browser. ' +
+          'Try a recent Chrome, Edge, Firefox or Safari.',
+      );
+      return undefined;
+    }
+    mapRef.current = map;
+    try {
+      map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
+    } catch {
+      // Zoom controls are a nicety; the map works without them.
+    }
+
+    let installed = false;
+    const install = (): void => {
+      if (installed) return;
+      if (map.getSource(FARMS_SOURCE_ID) === undefined) {
+        map.addSource(FARMS_SOURCE_ID, {
+          type: 'geojson',
+          data: toMapData(EMPTY_COLLECTION),
+        });
+      }
+      if (map.getLayer(FARMS_FILL_ID) === undefined) {
+        map.addLayer({
+          id: FARMS_FILL_ID,
+          type: 'fill',
+          source: FARMS_SOURCE_ID,
+          paint: { 'fill-color': GREY_FILL, 'fill-opacity': 0.18 },
+        });
+      }
+      if (map.getLayer(FARMS_OUTLINE_ID) === undefined) {
+        map.addLayer({
+          id: FARMS_OUTLINE_ID,
+          type: 'line',
+          source: FARMS_SOURCE_ID,
+          paint: { 'line-color': GREY_OUTLINE, 'line-width': 1.5 },
+        });
+      }
+      try {
+        map.setPaintProperty(FARMS_FILL_ID, 'fill-opacity-transition', { duration: 450 });
+        map.setPaintProperty(FARMS_OUTLINE_ID, 'line-width-transition', { duration: 350 });
+      } catch {
+        // Transitions are a nicety; selection still applies instantly without them.
+      }
+      map.on('click', FARMS_FILL_ID, onFarmClick);
+      installed = true;
+      applyData(map);
+    };
+    map.on('load', () => {
+      try {
+        install();
+      } catch {
+        mapErrorStore.fail('The map could not be loaded. Please reload the page and try again.');
+      }
+    });
+    try {
+      install();
+    } catch {
+      // The style is still loading; the load handler above installs then.
+    }
+
+    return () => {
+      map.remove();
+      if (mapRef.current === map) mapRef.current = null;
+    };
+  }, [applyData, mapErrorStore, onFarmClick]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map !== null) applyData(map);
+  }, [applyData, farms, result]);
+
+  useEffect(() => {
+    selectionRef.current = selectedCrops;
+    const map = mapRef.current;
+    if (map !== null) {
+      applySelectionPaint(
+        map,
+        resultRef.current !== null,
+        selectedCrops,
+        allCropsOf(resultRef.current),
+      );
+    }
+  }, [selectedCrops]);
+
+  const loadSampleFarms = async (): Promise<void> => {
+    setError(null);
+    setStatus(null);
+    setLoadingSample(true);
+    try {
+      const collection = await endpoints.mlSampleFarms();
+      farmsRef.current = collection;
+      resultRef.current = null;
+      selectionRef.current = new Set();
+      setSelectedCrops(new Set());
+      setFarms(collection);
+      setResult(null);
+      setStatus(
+        `Loaded ${String(collection.features.length)} farms. Run identification to colour them by crop.`,
+      );
+    } catch (err) {
+      setError(
+        isApiError(err)
+          ? userMessage(err)
+          : 'The sample farms could not be loaded. Please try again.',
+      );
+    } finally {
+      setLoadingSample(false);
+    }
+  };
+
+  const handleFile = async (file: File): Promise<void> => {
+    setError(null);
+    setStatus(null);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text()) as unknown;
+    } catch {
+      setError(
+        "That file could not be read because it isn't valid JSON. Export your farms again as GeoJSON and try once more.",
+      );
+      return;
+    }
+    const validation = farmCollectionSchema.safeParse(parsed);
+    if (!validation.success) {
+      setError('That file is not a GeoJSON FeatureCollection of farm polygons.');
+      return;
+    }
+    farmsRef.current = validation.data;
+    resultRef.current = null;
+    selectionRef.current = new Set();
+    setSelectedCrops(new Set());
+    setFarms(validation.data);
+    setResult(null);
+    setStatus(
+      `Loaded ${String(validation.data.features.length)} farms from ${file.name}. Run identification to colour them by crop.`,
+    );
+  };
+
+  const onFileChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file !== undefined) void handleFile(file);
+  };
+
+  const runIdentification = async (): Promise<void> => {
+    const loaded = farmsRef.current;
+    if (loaded === null) return;
+    const limit = farmLimit === 'all' ? null : Number(farmLimit);
+    const toIdentify =
+      limit === null || limit >= loaded.features.length
+        ? loaded
+        : { ...loaded, features: loaded.features.slice(0, limit) };
+    setError(null);
+    setStatus(
+      `Extracting satellite signatures for ${String(toIdentify.features.length)} farms ` +
+        `from Earth Engine (Sep 2025 – Apr 2026)… large areas can take a few minutes.`,
+    );
+    setRunning(true);
+    try {
+      const identified = await endpoints.mlCluster(toIdentify);
+      resultRef.current = identified;
+      const allCrops = new Set(allCropsOf(identified));
+      selectionRef.current = allCrops;
+      setSelectedCrops(allCrops);
+      setResult(identified);
+      setStatus(
+        `Identification complete: ${String(identified.predictions.length)} farms coloured by predicted crop.`,
+      );
+    } catch (err) {
+      setError(
+        isApiError(err)
+          ? userMessage(err)
+          : 'Crop identification failed. Please try again in a moment.',
+      );
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const downloadGeojson = (): void => {
+    if (result === null) return;
+    try {
+      downloadText(
+        JSON.stringify(result.geojson, null, 2),
+        'farmland-ml-clusters.geojson',
+        'application/geo+json',
+      );
+      setError(null);
+      setStatus('Coloured GeoJSON downloaded.');
+    } catch {
+      setError('The coloured GeoJSON could not be downloaded. Please try again.');
+    }
+  };
+
+  const downloadReport = (): void => {
+    if (result === null) return;
+    try {
+      const generatedAt = new Date();
+      downloadText(
+        buildClusterReport({ result, generatedAt }),
+        clusterReportFilename(generatedAt),
+        'text/html',
+      );
+      setError(null);
+      setStatus('One-page report downloaded.');
+    } catch {
+      setError('The one-page report could not be downloaded. Please try again.');
+    }
+  };
+
+  const cropGroups = useMemo(
+    () => (result === null ? [] : groupClustersByCrop(result.clusters)),
+    [result],
+  );
+  const allCrops = useMemo(() => cropGroups.map((group) => group.crop), [cropGroups]);
+  const allSelected = isAllSelected(selectedCrops, allCrops);
+  const someSelected = allCrops.some((crop) => selectedCrops.has(crop));
+
+  return (
+    <main className="flex w-full flex-col bg-gradient-to-br from-emerald-500/10 via-transparent to-teal-500/10 lg:h-screen lg:flex-row lg:overflow-hidden">
+      <style>{PAGE_ANIMATIONS}</style>
+      <section
+        aria-label="Crop identification controls and crops"
+        className="ml-fade-up border-emerald-500/25 bg-surface/80 flex w-full shrink-0 flex-col gap-4 border-b p-4 backdrop-blur sm:p-5 lg:h-full lg:w-[360px] lg:overflow-y-auto lg:border-r lg:border-b-0"
+      >
+        <header className="flex flex-col items-start gap-2 rounded-2xl bg-gradient-to-r from-emerald-700 via-green-600 to-teal-500 px-4 py-4 text-white shadow-sm">
+          <h1 className="text-2xl font-bold">Crop identification — farm clusters</h1>
+          <p className="inline-flex items-center rounded-full bg-white/20 px-3 py-1 text-sm font-medium">
+            Latest complete Rabi · 1 Sep 2025 – 30 Apr 2026
+          </p>
+        </header>
+
+        <div className="flex flex-col gap-3">
+          <Button
+            variant="secondary"
+            size="md"
+            className="w-full"
+            loading={loadingSample}
+            disabled={running}
+            onClick={() => {
+              void loadSampleFarms();
+            }}
+          >
+            {loadingSample ? 'Loading farms…' : 'Load Dhandhuka farms (451)'}
+          </Button>
+          <label
+            htmlFor={fileInputId}
+            className="has-[:focus-visible]:outline-ring inline-flex min-h-9 w-full cursor-pointer items-center justify-center rounded-control border border-border-strong bg-surface px-3 text-sm font-medium text-fg hover:bg-surface-muted has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2"
+          >
+            Upload farms GeoJSON
+            <input
+              id={fileInputId}
+              type="file"
+              accept=".geojson,.json"
+              aria-label="Upload farms GeoJSON"
+              className="sr-only"
+              onChange={onFileChange}
+            />
+          </label>
+          <label className="text-fg flex flex-col gap-1.5 text-sm font-medium">
+            Farms to check
+            <select
+              aria-label="Farms to check"
+              value={farmLimit}
+              disabled={running}
+              onChange={(event) => {
+                setFarmLimit(event.target.value);
+              }}
+              className="border-border-strong bg-surface text-fg min-h-9 w-full rounded-control border px-2 text-sm"
+            >
+              <option value="50">First 50 — quick preview</option>
+              <option value="100">First 100</option>
+              <option value="all">All farms</option>
+            </select>
+          </label>
+          <Button
+            variant="primary"
+            size="md"
+            className="w-full"
+            loading={running}
+            disabled={farms === null || loadingSample}
+            onClick={() => {
+              void runIdentification();
+            }}
+          >
+            {running ? 'Identifying crops… (this can take a few minutes)' : 'Run identification'}
+          </Button>
+          <p className="text-fg-muted text-sm">
+            Tip: for a quick check choose “First 50”. Running all 451 farms takes about 2 minutes
+            (the server caches the result, so a second run is instant).
+          </p>
+          <Button
+            variant="secondary"
+            size="md"
+            className="w-full"
+            disabled={result === null}
+            onClick={downloadGeojson}
+          >
+            Download colored GeoJSON
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
+            className="w-full"
+            disabled={result === null}
+            onClick={downloadReport}
+          >
+            Download one-page report
+          </Button>
+        </div>
+
+        {error !== null ? (
+          <p role="alert" className="text-sm text-danger">
+            {error}
+          </p>
+        ) : status !== null ? (
+          <p role="status" className="text-sm text-fg-muted">
+            {status}
+          </p>
+        ) : null}
+        {mapError !== null ? (
+          <p role="alert" className="text-sm text-danger">
+            {mapError}
+          </p>
+        ) : null}
+
+        {result !== null ? (
+          <div className="flex flex-wrap gap-2" aria-label="Identification summary">
+            <span className="ml-fade-up inline-flex items-center rounded-full bg-gradient-to-r from-emerald-600 to-teal-500 px-3 py-1 text-sm font-medium text-white shadow-sm">
+              {`${String(result.predictions.length)} farms identified`}
+            </span>
+            <span
+              className="ml-fade-up inline-flex items-center rounded-full bg-gradient-to-r from-teal-600 to-cyan-500 px-3 py-1 text-sm font-medium text-white shadow-sm"
+              style={{ animationDelay: '60ms' }}
+            >
+              {`${String(result.clusters.length)} clusters`}
+            </span>
+            <span
+              className="ml-fade-up inline-flex items-center rounded-full bg-gradient-to-r from-lime-600 to-green-500 px-3 py-1 text-sm font-medium text-white shadow-sm"
+              style={{ animationDelay: '120ms' }}
+            >
+              {`${String(cropGroups.length)} crops identified`}
+            </span>
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-2">
+          <h2 className="text-base font-semibold">Crops to highlight</h2>
+          <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              disabled={result === null || allCrops.length === 0}
+              ref={(element) => {
+                if (element !== null) element.indeterminate = someSelected && !allSelected;
+              }}
+              onChange={() => {
+                setSelectedCrops((previous) => toggleAllCrops(previous, allCrops));
+              }}
+              className="accent-emerald-600 size-[18px] shrink-0"
+            />
+            Select all
+          </label>
+          {result === null ? (
+            <p className="text-sm text-fg-muted">
+              Load farms and run identification to colour each farm by its crop cluster.
+            </p>
+          ) : (
+            <>
+              <ul className="flex flex-col gap-3">
+                {cropGroups.map((group, groupIndex) => (
+                  <li
+                    key={group.crop}
+                    className="ml-fade-up"
+                    style={{ animationDelay: `${String(groupIndex * 60)}ms` }}
+                  >
+                    <label className="flex cursor-pointer items-start gap-2">
+                      <input
+                        type="checkbox"
+                        checked={selectedCrops.has(group.crop)}
+                        onChange={() => {
+                          setSelectedCrops((previous) => toggleCrop(previous, group.crop));
+                        }}
+                        aria-label={`Highlight ${group.crop} farms`}
+                        className="accent-emerald-600 mt-0.5 size-[18px] shrink-0"
+                      />
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="text-sm font-bold">{group.crop}</span>
+                        <span className="text-fg-muted text-xs">
+                          {`${String(group.farms)} farms · ${group.areaHa.toFixed(1)} ha · ${String(group.clusters.length)} cluster${group.clusters.length === 1 ? '' : 's'}`}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 -space-x-1" aria-hidden="true">
+                        {group.clusters.map((c) => (
+                          <span
+                            key={c.id}
+                            className="ring-surface inline-block size-3.5 rounded-full ring-2"
+                            style={{
+                              backgroundColor: c.color === '' ? FALLBACK_COLOR : c.color,
+                            }}
+                          />
+                        ))}
+                      </span>
+                    </label>
+                    <ul className="mt-1 flex flex-col gap-1 pl-7">
+                      {group.clusters.map((c) => (
+                        <li key={c.id} className="flex items-center gap-2 text-sm">
+                          <span
+                            aria-hidden="true"
+                            className="inline-block size-3.5 shrink-0 rounded"
+                            style={{
+                              backgroundColor: c.color === '' ? FALLBACK_COLOR : c.color,
+                            }}
+                          />
+                          <span className="flex-1">{`Cluster ${c.id}`}</span>
+                          <span className="text-fg-muted text-xs">
+                            {`${String(c.farms)} farms · ${c.areaHa.toFixed(1)} ha · ${pct(c.agreementShare)} agree`}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-fg-muted text-xs">
+                Uncheck a crop to dim its farms on the map; check it again to highlight them.
+              </p>
+            </>
+          )}
+        </div>
+      </section>
+
+      <div className="ml-fade-up ring-emerald-500/25 relative min-h-[60vh] w-full flex-1 overflow-hidden shadow-xl ring-1 lg:min-h-0">
+        <div ref={containerRef} className="h-full w-full" />
+      </div>
+    </main>
+  );
+}

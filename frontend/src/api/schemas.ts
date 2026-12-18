@@ -270,9 +270,7 @@ export const mlMetaSchema = z.object({
     .default({ start: '', end: '', stepDays: 10, periods: 24 }),
   classes: z.array(z.string()).default([]),
   features: z.array(z.string()).default([]),
-  members: z
-    .array(z.object({ key: z.string(), label: z.string() }))
-    .default([]),
+  members: z.array(z.object({ key: z.string(), label: z.string() })).default([]),
   metrics: z.record(z.string(), z.unknown()).default({}),
   status: z.record(z.string(), z.unknown()).default({}),
   limitations: z.array(z.string()).default([]),
@@ -328,9 +326,7 @@ export const mlReportSchema = z.object({
       ndviByCrop: z.record(z.string(), z.array(z.number())).default({}),
     })
     .optional(),
-  importance: z
-    .array(z.object({ feature: z.string(), importance: z.number() }))
-    .default([]),
+  importance: z.array(z.object({ feature: z.string(), importance: z.number() })).default([]),
 });
 
 export const mlPredictionResultSchema = z.object({
@@ -361,3 +357,57 @@ export const mlPredictionResultSchema = z.object({
 export type MlMeta = z.output<typeof mlMetaSchema>;
 export type MlReport = z.output<typeof mlReportSchema>;
 export type MlPredictionResult = z.output<typeof mlPredictionResultSchema>;
+
+/* ── ML multi-farm clustering (/api/v1/ml/cluster-geojson, /sample-farms) ──
+   Loose on purpose too: farm polygons and their properties are passed through
+   to the map and back to the backend without the app modelling every key. */
+
+export const farmCollectionSchema = z.object({
+  type: z.literal('FeatureCollection'),
+  features: z.array(z.record(z.string(), z.unknown())),
+});
+
+export const mlClusterResultSchema = z.object({
+  seasonWindow: z
+    .object({
+      start: z.string().default(''),
+      end: z.string().default(''),
+      periods: z.number().default(24),
+    })
+    .default({ start: '', end: '', periods: 24 }),
+  membersUsed: z.array(z.string()).default([]),
+  modelKind: z.string().nullable().default(null),
+  clusters: z
+    .array(
+      z.object({
+        id: z.string().default(''),
+        crop: z.string().default(''),
+        color: z.string().default(''),
+        farms: z.number().default(0),
+        areaHa: z.number().default(0),
+        agreementShare: z.number().default(0),
+        meanConfidence: z.number().default(0),
+      }),
+    )
+    .default([]),
+  predictions: z
+    .array(
+      z.object({
+        field_id: z.string().default(''),
+        predicted: z.string().default(''),
+        confidence: z.number().default(0),
+        // Null for farms the clustering left unassigned.
+        cluster: z.string().nullable().default(null),
+        clusterCrop: z.string().nullable().default(null),
+        color: z.string().nullable().default(null),
+        top: z
+          .array(z.object({ crop: z.string().default(''), prob: z.number().default(0) }))
+          .default([]),
+      }),
+    )
+    .default([]),
+  geojson: farmCollectionSchema.default({ type: 'FeatureCollection', features: [] }),
+});
+
+export type FarmCollection = z.output<typeof farmCollectionSchema>;
+export type MlClusterResult = z.output<typeof mlClusterResultSchema>;

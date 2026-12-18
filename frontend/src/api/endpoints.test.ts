@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { server } from '@/test/msw/server';
 import { session } from '@/lib/session';
 import { createApiClient, type ApiClient } from './client';
-import { ANALYZE_TIMEOUT_MS, createEndpoints } from './endpoints';
+import { ANALYZE_TIMEOUT_MS, AUTH_TIMEOUT_MS, createEndpoints } from './endpoints';
 import { isApiError } from './errors';
 import { endpoints } from './instance';
 import type { AnalysisRequest } from './schemas';
@@ -128,6 +128,62 @@ describe('createEndpoints', () => {
       .catch((e: unknown) => e);
 
     expect(isApiError(error) && error.kind).toBe('notFound');
+  });
+
+  it('auth: register, token and whoami carry the 120s AUTH_TIMEOUT_MS, health stays default', async () => {
+    const calls: {
+      path: string;
+      method?: 'GET' | 'POST';
+      auth?: boolean;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    }[] = [];
+    const client: ApiClient = {
+      request: (config) => {
+        calls.push(config);
+        return Promise.resolve(tokenBody as never);
+      },
+    };
+    const api = createEndpoints(client);
+    const controller = new AbortController();
+
+    await api.register(
+      { email: 'farmer@example.com', password: 'pw', duration_in_minutes: 480 },
+      controller.signal,
+    );
+    await api.token({ email: 'farmer@example.com', duration_in_minutes: 480 }, controller.signal);
+    await api.whoami(controller.signal);
+    await api.health(controller.signal);
+
+    expect(AUTH_TIMEOUT_MS).toBe(120_000);
+    expect(calls).toHaveLength(4);
+    expect(calls[0]).toEqual(
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/v1/auth/register',
+        auth: false,
+        timeoutMs: AUTH_TIMEOUT_MS,
+        signal: controller.signal,
+      }),
+    );
+    expect(calls[1]).toEqual(
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/v1/auth/token',
+        auth: false,
+        timeoutMs: AUTH_TIMEOUT_MS,
+        signal: controller.signal,
+      }),
+    );
+    expect(calls[2]).toEqual(
+      expect.objectContaining({
+        path: '/api/v1/auth/whoami',
+        timeoutMs: AUTH_TIMEOUT_MS,
+        signal: controller.signal,
+      }),
+    );
+    expect(calls[3]).toEqual(expect.objectContaining({ path: '/health', auth: false }));
+    expect(calls[3]).not.toHaveProperty('timeoutMs');
   });
 
   it('whoami: GET /api/v1/auth/whoami with the Bearer token, normalising nulls', async () => {

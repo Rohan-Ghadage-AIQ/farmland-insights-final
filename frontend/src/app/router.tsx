@@ -1,6 +1,7 @@
 import { createBrowserRouter, type RouteObject } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { RouteGuard } from '@/features/auth';
+import { MlClustersPage } from '@/features/ml-clusters/MlClustersPage';
 import { devRouteObjects } from './dev/dev-routes';
 import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -41,6 +42,14 @@ export function createAppRoutes({
           ),
         },
         { path: '/login', element: <LoginPage>{slots.login}</LoginPage> },
+        {
+          path: '/ml-clusters',
+          element: (
+            <RouteGuard>
+              <MlClustersPage />
+            </RouteGuard>
+          ),
+        },
         ...(devRoutes ? devRouteObjects : []),
         { path: '*', element: <NotFoundPage /> },
       ],

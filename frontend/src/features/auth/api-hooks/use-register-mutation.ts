@@ -2,6 +2,7 @@
 import { endpoints, type ApiError, type AuthTokenResponse } from '@/api';
 import { env } from '@/lib/env';
 import { session } from '@/lib/session';
+import { shouldRetryAuthMutation } from './retry';
 
 export interface RegisterVariables {
   readonly email: string;
@@ -22,5 +23,6 @@ export function useRegisterMutation() {
       session.setSession(grant);
       return grant;
     },
+    retry: shouldRetryAuthMutation,
   });
 }

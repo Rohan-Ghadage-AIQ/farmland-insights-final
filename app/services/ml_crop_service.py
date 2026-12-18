@@ -24,6 +24,8 @@ Env: ML_MODEL_PATH (explicit bundle), ML_MODEL_MODE=auto|ensemble|field,
 """
 from __future__ import annotations
 
+import copy
+import hashlib
 import io
 import json
 import os
@@ -50,7 +52,18 @@ CLASSES_FALLBACK = ["Brinjal", "Cotton", "Gram", "Maize", "Onion",
                     "Other", "Sorghum", "Soybean", "Sugarcane", "Wheat"]
 MAX_FIELDS = 5000
 
+# Multi-farm clustering (/ml/cluster-geojson): deterministic palette, cycled.
+CLUSTER_PALETTE = ["#7aa7d9", "#7ac74f", "#f2d13c", "#e58bb0", "#9b7bd4",
+                   "#e08a3c", "#57b8a2", "#d9534f", "#5b8dd9", "#8a968d",
+                   "#4c9f70", "#b5651d"]
+CLUSTER_INDICES = ["NDVI", "EVI", "NDMI", "NDRE", "SAVI", "GNDVI", "VV", "VH", "VH_VV", "RVI"]
+CLUSTER_SEASON_START = "2025-09-01"
+CLUSTER_SEASON_END = "2026-04-30"
+
 _lock = threading.Lock()
+_cache_lock = threading.Lock()
+_cluster_cache: dict[str, dict[str, Any]] = {}
+_MAX_CLUSTER_CACHE = 16
 _bundle: dict[str, Any] | None = None
 _bundle_kind: str | None = None
 _bundle_error: str | None = None
@@ -347,8 +360,14 @@ def _norm_pix(pix: dict | None, want_bands: list[str]) -> dict | None:
     return {"X": X, "field_id": fid}
 
 
-def predict_long(long_df, pix: dict | None = None, top_k: int = 3) -> dict[str, Any]:
-    """Run the ensemble on a long signature table (+ optional pixel arrays)."""
+def _predict_long_internal(long_df, pix: dict | None = None):
+    """Ensemble core shared by predict_long and the clustering flow.
+
+    Returns (field_ids, wide, ensemble_probs, members_used, classes) where
+    ``wide`` is the gap-filled model-ready frame indexed by field_id (rows
+    aligned with ``field_ids`` / prob rows) and ``ensemble_probs`` is an
+    (n_fields, n_classes) ndarray.
+    """
     import numpy as np
     import pandas as pd
 
@@ -394,10 +413,19 @@ def predict_long(long_df, pix: dict | None = None, top_k: int = 3) -> dict[str, 
     s = np.nansum(stack, axis=0)
     n_vote = np.sum([~np.isnan(a[:, 0]) for a in stack], axis=0)[:, None]
     ens = s / np.maximum(n_vote, 1)
+    field_ids = [str(fid) for fid in fw.index]
+    return field_ids, fw, ens, members, cls
+
+
+def predict_long(long_df, pix: dict | None = None, top_k: int = 3) -> dict[str, Any]:
+    """Run the ensemble on a long signature table (+ optional pixel arrays)."""
+    import numpy as np
+
+    field_ids, _wide, ens, members, cls = _predict_long_internal(long_df, pix)
 
     top_k = max(1, min(int(top_k), len(cls)))
     predictions = []
-    for i, fid in enumerate(fw.index):
+    for i, fid in enumerate(field_ids):
         order = np.argsort(-ens[i])
         predictions.append({
             "field_id": str(fid),
@@ -490,10 +518,11 @@ def demo_predict(top_k: int = 3) -> dict[str, Any]:
     return result
 
 
-def _gee_cfg(project: str | None) -> dict:
+def _gee_cfg(project: str | None = None, season_start: str = SEASON_START,
+             season_end: str = SEASON_END) -> dict:
     """Plain-dict config for the vendored gee_extract (avoids its config loader)."""
     return {
-        "season_window": {"start": SEASON_START, "end": SEASON_END, "step_days": STEP_DAYS},
+        "season_window": {"start": season_start, "end": season_end, "step_days": STEP_DAYS},
         "gee": {
             "project": project or os.environ.get("GEE_PROJECT") or os.environ.get("EE_PROJECT_ID")
                        or "job-portal-464909",
@@ -503,11 +532,105 @@ def _gee_cfg(project: str | None) -> dict:
     }
 
 
-def predict_geojson(geojson: dict, top_k: int = 3) -> dict[str, Any]:
-    """Classify new field polygons via Google Earth Engine (the source project's
-    `run.py predict` path). Needs EE credentials for the configured project."""
+def _is_missing_id(value: Any) -> bool:
+    if value is None:
+        return True
+    try:
+        import pandas as pd
+
+        if pd.isna(value):
+            return True
+    except Exception:
+        pass
+    return str(value).strip() == ""
+
+
+def _assign_field_ids(gdf) -> list[str]:
+    """Set gdf['field_id'] per row: field_id prop, else __gm_id, else N000000.
+
+    Ids are de-duplicated (suffix ``_<row>``) so the long table / predictions
+    cannot silently merge two polygons that share an id.
+    """
+    ids: list[str] = []
+    seen: set[str] = set()
+    for i in range(len(gdf)):
+        fid = None
+        for col in ("field_id", "__gm_id"):
+            if col in gdf.columns:
+                value = gdf[col].iloc[i]
+                if not _is_missing_id(value):
+                    fid = str(value)
+                    break
+        if fid is None:
+            fid = f"N{i:06d}"
+        if fid in seen:
+            fid = f"{fid}_{i}"
+        seen.add(fid)
+        ids.append(fid)
+    gdf["field_id"] = ids
+    return ids
+
+
+def _validate_season_periods(season_start: str, season_end: str) -> list:
+    """Require the (start, end) window to yield exactly N_PERIODS periods."""
+    _ensure_vendor_path()
+    from croptype.gee_extract import periods
+
+    try:
+        per = periods(str(season_start), str(season_end), STEP_DAYS)
+    except MlCropError:
+        raise
+    except Exception as exc:
+        raise MlCropError(422, "ML_BAD_SEASON_WINDOW",
+                          f"Could not parse season window {season_start}..{season_end}: {exc}") from exc
+    if len(per) != N_PERIODS:
+        raise MlCropError(422, "ML_BAD_SEASON_WINDOW",
+                          f"Season window {season_start}..{season_end} yields {len(per)} periods; "
+                          f"the model needs exactly {N_PERIODS} ({STEP_DAYS}-day steps).",
+                          f"Expected a window of about {N_PERIODS * STEP_DAYS} days yielding {N_PERIODS} periods.")
+    return per
+
+
+def _gee_extract(samples, cfg: dict, include_pixels: bool = True):
+    """GEE extraction shared by predict_geojson and cluster_geojson.
+
+    Initializes Earth Engine for cfg's project, extracts the field-level
+    long signature table for ``samples`` (sampling geometries from
+    croptype.geometry.polygon_samples) and, when ``include_pixels``, the
+    pixel arrays. Returns (long_df, pix_or_None).
+    """
     import tempfile
 
+    _ensure_vendor_path()
+    from croptype import gee_extract
+
+    project = cfg["gee"]["project"]
+    try:
+        gee_extract.initialize(project)
+        with tempfile.TemporaryDirectory(prefix="farmland-ml-") as td:
+            td = Path(td)
+            long_df = gee_extract.extract(samples, cfg, td / "signature_table.csv")
+            pix = gee_extract.extract_pixels(samples, cfg, td / "pixels.npz") if include_pixels else None
+    except MlCropError:
+        raise
+    except Exception as exc:
+        raise MlCropError(
+            503, "ML_GEE_UNAVAILABLE",
+            "Earth Engine extraction failed (credentials/project?).",
+            f"{type(exc).__name__}: {exc} | Authenticate earthengine-api for project "
+            f"'{project}', or upload a signature-table CSV to /ml/predict-upload instead.",
+        ) from exc
+    return long_df, pix
+
+
+# Alias: descriptive name for the same GEE extraction step.
+_extract_gee_signatures = _gee_extract
+
+
+def predict_geojson(geojson: dict, top_k: int = 3, season_start: str = SEASON_START,
+                    season_end: str = SEASON_END) -> dict[str, Any]:
+    """Classify new field polygons via Google Earth Engine (the source project's
+    `run.py predict` path). Needs EE credentials for the configured project."""
     try:
         import geopandas as gpd
     except Exception as exc:
@@ -521,21 +644,13 @@ def predict_geojson(geojson: dict, top_k: int = 3) -> dict[str, Any]:
         raise MlCropError(422, "ML_BAD_GEOJSON", f"Could not read GeoJSON: {exc}") from exc
     if gdf.empty:
         raise MlCropError(422, "ML_BAD_GEOJSON", "GeoJSON has no features.")
-    if "field_id" not in gdf.columns:
-        gdf["field_id"] = [f"N{i:06d}" for i in range(len(gdf))]
-    gdf["field_id"] = gdf["field_id"].astype(str)
+    _assign_field_ids(gdf)
 
-    cfg = _gee_cfg(None)
+    cfg = _gee_cfg(None, season_start, season_end)
     project = cfg["gee"]["project"]
-    from croptype import gee_extract
 
     try:
-        gee_extract.initialize(project)
         samples = polygon_samples(gdf, 10, "inner", 5.0)
-        with tempfile.TemporaryDirectory(prefix="farmland-ml-") as td:
-            td = Path(td)
-            long_df = gee_extract.extract(samples, cfg, td / "signature_table.csv")
-            pix = gee_extract.extract_pixels(samples, cfg, td / "pixels.npz")
     except MlCropError:
         raise
     except Exception as exc:
@@ -545,4 +660,442 @@ def predict_geojson(geojson: dict, top_k: int = 3) -> dict[str, Any]:
             f"{type(exc).__name__}: {exc} | Authenticate earthengine-api for project "
             f"'{project}', or upload a signature-table CSV to /ml/predict-upload instead.",
         ) from exc
+    long_df, pix = _gee_extract(samples, cfg, include_pixels=True)
     return predict_long(long_df, pix, top_k=top_k)
+
+
+# ------------------------------------------------------------------ clustering
+def _cluster_label(index: int) -> str:
+    """0 -> A, 25 -> Z, 26 -> AA, ..."""
+    label = ""
+    n = index + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        label = chr(ord("A") + rem) + label
+    return label
+
+
+def sample_farms_geojson() -> dict[str, Any]:
+    """Bundled sample farms (Dhandhuka, 451 polygons) for /ml/sample-farms."""
+    path = ML_DIR / "dhandhuka_farms.geojson"
+    if not path.exists():
+        raise MlCropError(404, "ML_SAMPLE_FARMS_NOT_FOUND",
+                          "Bundled sample farms file is not available on this server.",
+                          f"Expected {path}.")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise MlCropError(503, "ML_SAMPLE_FARMS_UNAVAILABLE",
+                          f"Could not read bundled sample farms: {exc}") from exc
+
+
+def _cluster_cache_key(geojson: dict, season_start: str, season_end: str,
+                       include_pixels: bool, top_k: int) -> str:
+    canonical = json.dumps(geojson, sort_keys=True, separators=(",", ":"), default=str)
+    raw = "\x00".join([canonical, str(season_start), str(season_end),
+                      "1" if include_pixels else "0", str(int(top_k))])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _cluster_signatures(signatures, probs, classes, areas=None):
+    """Cluster farms by temporal signature; name clusters by mean probability.
+
+    ``signatures`` is an (n_farms, n_features) array (wide indices incl.
+    Sentinel-1 + phenology), ``probs`` the ensemble probabilities (n_farms, n_classes) and
+    ``classes`` the class names. Returns (labels, cluster_infos): ``labels``
+    is an int ndarray of sorted-cluster indices (0 = largest cluster) aligned
+    with the input rows, and each info dict has id/crop/color/farms/areaHa/
+    agreementShare/meanConfidence plus ``members`` (input row indices) and
+    ``label_index``.
+    """
+    import numpy as np
+    from sklearn.cluster import KMeans
+    from sklearn.decomposition import PCA
+    from sklearn.metrics import silhouette_score
+    from sklearn.preprocessing import StandardScaler
+
+    sig = np.asarray(signatures, dtype=float)
+    pr = np.asarray(probs, dtype=float)
+    cls = [str(c) for c in classes]
+    if sig.ndim != 2 or pr.ndim != 2 or sig.shape[0] != pr.shape[0]:
+        raise MlCropError(422, "ML_BAD_INPUT",
+                          "Signature and probability matrices must be 2-D with matching rows.")
+    n_farms = int(sig.shape[0])
+    if n_farms == 0:
+        raise MlCropError(422, "ML_BAD_INPUT", "No farms to cluster.")
+    if sig.shape[1] == 0:
+        raise MlCropError(422, "ML_BAD_INPUT", "No signature features available for clustering.")
+    if pr.shape[1] != len(cls):
+        raise MlCropError(422, "ML_BAD_INPUT", "Probability columns do not match the class list.")
+    area_arr = (np.zeros(n_farms, dtype=float) if areas is None
+                else np.asarray(areas, dtype=float).reshape(-1))
+    if len(area_arr) != n_farms:
+        area_arr = np.resize(area_arr, n_farms)
+
+    # Impute any remaining NaN/inf (column mean, else 0) so scaling is safe.
+    sig = np.where(np.isfinite(sig), sig, np.nan)
+    with np.errstate(all="ignore"):
+        col_mean = np.nanmean(sig, axis=0)
+    col_mean = np.where(np.isfinite(col_mean), col_mean, 0.0)
+    inds = np.where(~np.isfinite(sig))
+    if len(inds[0]):
+        sig[inds] = np.take(col_mean, inds[1])
+
+    predicted_idx = np.argmax(pr, axis=1)
+    max_prob = pr[np.arange(n_farms), predicted_idx] if n_farms else np.zeros(0)
+
+    # Qualifying crops: predicted for a meaningful number of farms. Every such
+    # crop must end up naming at least one cluster (see coverage loop below).
+    prediction_counts = (np.bincount(predicted_idx, minlength=len(cls))
+                         if len(cls) else np.zeros(0, dtype=int))
+    qualifying_threshold = max(5, int(np.ceil(0.02 * n_farms)))
+    qualifying_idx = [int(i) for i, count in enumerate(prediction_counts)
+                      if int(count) >= qualifying_threshold]
+
+    scaled = StandardScaler().fit_transform(sig)
+    if n_farms >= 30:
+        n_comp = int(min(10, n_farms - 1, scaled.shape[1]))
+        space = PCA(n_components=n_comp, random_state=42).fit_transform(scaled) if n_comp >= 1 else scaled
+    else:
+        space = scaled
+
+    if n_farms == 1:
+        raw_labels = np.zeros(1, dtype=int)
+    elif n_farms >= 30:
+        # Target k from the number of qualifying crops, widened with the
+        # classic silhouette search over 3..8; best silhouette wins. The
+        # coverage loop below then guarantees no qualifying crop is unnamed,
+        # even when silhouette prefers a k below the qualifying-crop count.
+        target_k = int(max(4, min(10, len(qualifying_idx))))
+        candidate_ks = sorted(
+            k for k in ({target_k - 1, target_k, target_k + 1} | set(range(3, 9)))
+            if 3 <= k <= 12 and k <= n_farms - 1
+        )
+        best_labels, best_score = None, None
+        for k in candidate_ks:
+            km = KMeans(n_clusters=k, random_state=42, n_init=10).fit(space)
+            if len(np.unique(km.labels_)) < 2:
+                continue
+            try:
+                score = float(silhouette_score(space, km.labels_))
+            except Exception:
+                continue
+            if best_score is None or score > best_score:
+                best_labels, best_score = km.labels_, score
+        if best_labels is None:
+            best_labels = KMeans(n_clusters=min(3, n_farms), random_state=42, n_init=10).fit(space).labels_
+        raw_labels = np.asarray(best_labels, dtype=int)
+    elif n_farms >= 3:
+        raw_labels = KMeans(n_clusters=min(3, n_farms), random_state=42, n_init=10).fit(space).labels_
+        raw_labels = np.asarray(raw_labels, dtype=int)
+    else:
+        raw_labels = np.zeros(n_farms, dtype=int)
+
+    def _build_infos(current_raw):
+        """Remap raw labels by size desc -> A, B, C... and build cluster infos.
+
+        Colors are (re)assigned here, after the final ordering, so they always
+        follow the sorted order. Recomputed after every coverage split.
+        """
+        current_raw = np.asarray(current_raw, dtype=int)
+        uniq, counts = np.unique(current_raw, return_counts=True)
+        order = sorted(zip(uniq.tolist(), counts.tolist()), key=lambda t: (-t[1], t[0]))
+        remap = {old: new for new, (old, _c) in enumerate(order)}
+        built_labels = np.array([remap[int(v)] for v in current_raw], dtype=int)
+
+        built_infos: list[dict[str, Any]] = []
+        for new_idx, (old_label, _count) in enumerate(order):
+            members = np.where(current_raw == old_label)[0]
+            pred_in = predicted_idx[members]
+            # Name the cluster by mean ensemble probability (not raw plurality count):
+            # a few very confident farms can outweigh many weak plurality votes.
+            mean_probs = pr[members].mean(axis=0) if len(members) else np.zeros(len(cls))
+            crop_idx = int(np.argmax(mean_probs)) if len(mean_probs) else 0
+            majority = pred_in == crop_idx
+            agreement = float(majority.mean()) if len(members) else 0.0
+            mean_conf = float(max_prob[members][majority].mean()) if majority.any() else 0.0
+            built_infos.append({
+                "id": _cluster_label(new_idx),
+                "crop": cls[crop_idx] if cls else "",
+                "color": CLUSTER_PALETTE[new_idx % len(CLUSTER_PALETTE)],
+                "farms": int(len(members)),
+                "areaHa": round(float(area_arr[members].sum()) if len(members) else 0.0, 2),
+                "agreementShare": round(agreement, 4),
+                "meanConfidence": round(mean_conf, 4),
+                "members": [int(m) for m in members],
+                "label_index": int(new_idx),
+            })
+        return built_labels, built_infos
+
+    labels, infos = _build_infos(raw_labels)
+
+    # Coverage guarantee: while a qualifying crop names no cluster, split the
+    # cluster holding the most farms predicted as that crop. Only that
+    # cluster's members are re-clustered (KMeans k=2 in the same PCA/scaled
+    # space); the cluster is replaced by its two subclusters and infos/labels
+    # are rebuilt. Deterministic: missing crops are tried by predicted count
+    # desc then class index; cluster ties by size desc then raw label asc.
+    # This also runs for n_farms < 30 (other than the unchanged n_farms == 1):
+    # a qualifying crop there needs >= 5 farms, which is possible for
+    # 5 <= n_farms < 30, and the initial k=min(3, n) may merge it away.
+    if n_farms > 1:
+        for _split_round in range(10):
+            if len(infos) >= 12:
+                break
+            named_crops = {info["crop"] for info in infos}
+            missing_idx = [idx for idx in qualifying_idx if cls[idx] not in named_crops]
+            if not missing_idx:
+                break
+            missing_idx.sort(key=lambda idx: (-int(prediction_counts[idx]), idx))
+
+            did_split = False
+            for crop_idx in missing_idx:
+                if len(infos) >= 12:
+                    break
+                best_old_label = None
+                best_members = None
+                best_crop_count = 0
+                for old_label in sorted(int(v) for v in np.unique(raw_labels).tolist()):
+                    members = np.where(raw_labels == old_label)[0]
+                    if len(members) < 2:
+                        continue
+                    crop_members = members[predicted_idx[members] == crop_idx]
+                    if len(crop_members) < 2:
+                        continue
+                    if (len(crop_members) > best_crop_count
+                            or (len(crop_members) == best_crop_count
+                                and best_members is not None
+                                and len(members) > len(best_members))):
+                        best_old_label = old_label
+                        best_members = members
+                        best_crop_count = len(crop_members)
+                if best_old_label is None or best_members is None:
+                    continue
+
+                try:
+                    sub_km = KMeans(n_clusters=2, n_init=10, random_state=42).fit(space[best_members])
+                except Exception:
+                    continue
+                sub_labels = np.asarray(sub_km.labels_, dtype=int)
+                sub_unique = sorted(int(v) for v in np.unique(sub_labels).tolist())
+                if len(sub_unique) < 2:
+                    continue
+                new_raw_label = int(np.max(raw_labels)) + 1
+                updated = np.asarray(raw_labels).copy()
+                updated[best_members[sub_labels == sub_unique[1]]] = new_raw_label
+                if np.array_equal(updated, raw_labels):
+                    continue
+                raw_labels = updated
+                did_split = True
+                break
+            if not did_split:
+                break
+            labels, infos = _build_infos(raw_labels)
+
+    return labels, infos
+
+
+def _core_samples(gdf):
+    """Sampling geometries from each farm's inner core only.
+
+    Source farm polygons are often coarse (hand-drawn rectangles whose straight
+    edges cut across real field boundaries), so a whole-polygon median mixes in
+    neighbouring strips/roads. Here each farm is eroded by an adaptive buffer
+    (18% of its equivalent square side, clamped 15–40 m) and the largest inscribed
+    square of the eroded polygon is used — the purest available core. Tiny/thin
+    farms fall back to a 10 m inner buffer, then to the raw polygon.
+    """
+    import geopandas as gpd
+    import numpy as np
+
+    _ensure_vendor_path()
+    from croptype.geometry import largest_inner_square
+
+    utm = gdf.estimate_utm_crs()
+    local = gdf.to_crs(utm)
+    geoms, methods = [], []
+    for geom in local.geometry:
+        if geom is None or geom.is_empty:
+            geoms.append(geom)
+            methods.append("empty")
+            continue
+        side_m = float(max(geom.area, 0.0) ** 0.5)
+        buffer_m = min(40.0, max(15.0, 0.18 * side_m))
+        core = geom.buffer(-buffer_m)
+        method = f"erosion_{buffer_m:.0f}m"
+        if core.is_empty or core.area < 100.0:
+            core = geom.buffer(-10)
+            method = "erosion_10m_fallback"
+        if core.is_empty or core.area < 100.0:
+            core = geom
+            method = "raw_fallback"
+        if not core.is_empty and core.area >= 100.0:
+            try:
+                sq, _half = largest_inner_square(core, 5.0)
+            except Exception:
+                sq = None
+            if sq is not None and not sq.is_empty and sq.area >= 100.0:
+                core = sq
+                method += "+core_square"
+        geoms.append(core.buffer(0) if not core.is_empty else core)
+        methods.append(method)
+    out = gpd.GeoDataFrame(
+        {"field_id": gdf["field_id"].tolist()},
+        geometry=geoms, crs=utm,
+    )
+    out["sample_mode"] = "polygon"
+    out["geom_method"] = methods
+    out["core_area_frac"] = (
+        out.geometry.area.to_numpy(dtype=float)
+        / np.maximum(local.geometry.area.to_numpy(dtype=float), 1e-9)
+    ).round(3)
+    out["approx_pixels"] = (out.geometry.area / 100.0).round(1)
+    return out.to_crs(4326)
+
+
+def cluster_geojson(geojson: dict, season_start: str = CLUSTER_SEASON_START,
+                    season_end: str = CLUSTER_SEASON_END, include_pixels: bool = False,
+                    top_k: int = 3) -> dict[str, Any]:
+    """Classify a FeatureCollection via GEE for a shifted season window and
+    cluster the farms by their temporal signatures (see module contract)."""
+    import numpy as np
+
+    season_start = str(season_start)
+    season_end = str(season_end)
+    top_k = int(top_k)
+
+    if not isinstance(geojson, dict):
+        raise MlCropError(422, "ML_BAD_GEOJSON", "GeoJSON must be a FeatureCollection object.")
+    gtype = geojson.get("type")
+    if gtype is not None and gtype != "FeatureCollection":
+        raise MlCropError(422, "ML_BAD_GEOJSON", f"Expected a FeatureCollection, got {gtype!r}.")
+    features = geojson.get("features") or []
+    if not isinstance(features, list) or len(features) == 0:
+        raise MlCropError(422, "ML_BAD_GEOJSON", "GeoJSON has no features.")
+
+    cache_key = _cluster_cache_key(geojson, season_start, season_end, bool(include_pixels), top_k)
+    with _cache_lock:
+        cached = _cluster_cache.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+
+    _validate_season_periods(season_start, season_end)
+
+    try:
+        import geopandas as gpd
+    except Exception as exc:
+        raise MlCropError(503, "ML_GEE_UNAVAILABLE", "GeoJSON prediction needs geopandas.", str(exc)) from exc
+    _ensure_vendor_path()
+    from croptype.geometry import polygon_samples
+
+    try:
+        gdf = gpd.GeoDataFrame.from_features(features, crs="EPSG:4326")
+    except Exception as exc:
+        raise MlCropError(422, "ML_BAD_GEOJSON", f"Could not read GeoJSON: {exc}") from exc
+    if gdf.empty:
+        raise MlCropError(422, "ML_BAD_GEOJSON", "GeoJSON has no features.")
+    field_ids_in = _assign_field_ids(gdf)
+
+    # Area per farm (hectares) in the local UTM zone.
+    try:
+        utm = gdf.estimate_utm_crs()
+        areas_ha = (gdf.to_crs(utm).geometry.area.to_numpy(dtype=float) / 10000.0)
+    except Exception:
+        areas_ha = np.zeros(len(gdf), dtype=float)
+    area_by_id = {fid: float(a) for fid, a in zip(field_ids_in, areas_ha)}
+
+    try:
+        # Core-only sampling: source polygons are coarse approximations, so
+        # signatures come from each farm's eroded inner core, not its edges.
+        samples = _core_samples(gdf)
+    except MlCropError:
+        raise
+    except Exception as exc:
+        raise MlCropError(422, "ML_BAD_GEOJSON", f"Could not build sampling geometries: {exc}") from exc
+
+    cfg = _gee_cfg(None, season_start, season_end)
+    long_df, pix = _gee_extract(samples, cfg, include_pixels=bool(include_pixels))
+
+    field_ids, wide, probs, members, cls = _predict_long_internal(long_df, pix)
+    probs = np.asarray(probs, dtype=float)
+    top_k_clamped = max(1, min(top_k, len(cls)))
+
+    sig_cols = [f"{f}_t{t:02d}" for f in CLUSTER_INDICES for t in range(N_PERIODS)]
+    sig_cols = [c for c in sig_cols if c in wide.columns]
+    phen_cols = [c for c in wide.columns if str(c).startswith("ph_")]
+    sig_cols = sig_cols + phen_cols
+    if not sig_cols:
+        raise MlCropError(422, "ML_BAD_INPUT", "No signature features available for clustering.")
+    signatures = wide.reindex(columns=sig_cols).to_numpy(dtype=float)
+    areas_aligned = np.array([area_by_id.get(fid, 0.0) for fid in field_ids], dtype=float)
+
+    _labels, infos = _cluster_signatures(signatures, probs, cls, areas=areas_aligned)
+    info_by_member: dict[int, dict[str, Any]] = {}
+    for info in infos:
+        for m in info["members"]:
+            info_by_member[int(m)] = info
+
+    predictions_by_id: dict[str, dict[str, Any]] = {}
+    for i, fid in enumerate(field_ids):
+        info = info_by_member.get(i)
+        order = np.argsort(-probs[i])
+        predicted = cls[int(order[0])]
+        entry = {
+            "field_id": str(fid),
+            "predicted": predicted,
+            "confidence": round(float(probs[i, order[0]]), 3),
+            "cluster": info["id"] if info else None,
+            "clusterCrop": info["crop"] if info else None,
+            "color": info["color"] if info else None,
+            "top": [{"crop": cls[int(j)], "prob": round(float(probs[i, j]), 4)} for j in order[:top_k_clamped]],
+        }
+        predictions_by_id[str(fid)] = entry
+
+    # Predictions in original feature order; geojson features enriched in place-order.
+    predictions = [predictions_by_id[fid] for fid in field_ids_in if fid in predictions_by_id]
+    enriched_features = []
+    for idx, feat in enumerate(features):
+        new_feat = copy.deepcopy(feat) if isinstance(feat, dict) else {"type": "Feature", "geometry": None}
+        props = dict(new_feat.get("properties") or {})
+        fid = field_ids_in[idx]
+        pred = predictions_by_id.get(fid)
+        props["field_id"] = fid
+        if pred is not None:
+            props["cluster"] = pred["cluster"]
+            props["clusterCrop"] = pred["clusterCrop"]
+            props["crop"] = pred["predicted"]
+            props["color"] = pred["color"]
+            props["confidence"] = pred["confidence"]
+        else:
+            props["cluster"] = None
+            props["clusterCrop"] = None
+            props["crop"] = None
+            props["color"] = None
+            props["confidence"] = None
+        new_feat["properties"] = props
+        enriched_features.append(new_feat)
+
+    clusters = [{
+        "id": info["id"],
+        "crop": info["crop"],
+        "color": info["color"],
+        "farms": info["farms"],
+        "areaHa": info["areaHa"],
+        "agreementShare": info["agreementShare"],
+        "meanConfidence": info["meanConfidence"],
+    } for info in infos]
+
+    result = {
+        "seasonWindow": {"start": season_start, "end": season_end, "periods": N_PERIODS},
+        "membersUsed": list(members),
+        "modelKind": "ensemble" if len(members) > 1 else "field",
+        "clusters": clusters,
+        "predictions": predictions,
+        "geojson": {"type": "FeatureCollection", "features": enriched_features},
+    }
+
+    with _cache_lock:
+        _cluster_cache[cache_key] = copy.deepcopy(result)
+        while len(_cluster_cache) > _MAX_CLUSTER_CACHE:
+            _cluster_cache.pop(next(iter(_cluster_cache)), None)
+    return result
