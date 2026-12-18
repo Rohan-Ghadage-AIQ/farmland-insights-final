@@ -60,23 +60,38 @@ Other endpoints:
   ensemble prediction per farm plus signature clustering, where the signature is indices incl.
   Sentinel-1 + phenology clustered with PCA+KMeans). `GET /ml/sample-farms` serves the 451 bundled
   Dhandhuka farms. Clustering is automatic (cap 12) with a coverage guarantee: every crop with at
-  least `max(5, 2% of farms)` predicted farms gets a named cluster, named by mean model probability
-  with agreement % shown against the per-farm predictions. The cluster flow uses **core-only
-  signatures**: source polygons are coarse (median 5 vertices), so each farm is eroded adaptively
-  (18% of its equivalent side, 15–40m) and the largest inscribed square core is sampled, so
-  neighbour strips don't contaminate crop calls; single-farm `/ml/predict-geojson` is unchanged
-  (10m inner buffer). Artifacts live in `app/ml_data/`; refresh them from the source project
+  least `max(5, 2% of farms)` predicted farms gets at least one named cluster, named by mean model
+  probability. Signature sub-clusters that the model names with the same crop are then **merged
+  into one cluster per crop** for display (backend merge step), so there is exactly one cluster per
+  crop in the result; colours are reassigned after the merge by size order. **Agreement %** in the
+  legend is the share of farms in that cluster whose **own** model prediction equals the cluster
+  crop name — e.g. Gram (168 farms, 56% agree) means 94 farms were individually predicted Gram
+  and 74 were predicted as other crops. The cluster flow uses **core-only signatures**: source
+  polygons are coarse (median 5 vertices), so each farm is eroded adaptively (18% of its equivalent
+  side, clamped to 15–40m) and the largest inscribed square core is sampled, so neighbour strips
+  don't contaminate crop calls; single-farm `/ml/predict-geojson` is unchanged (10m inner buffer).
+  Latest full 451-farm result (Sep 2025–Apr 2026, field member, core-only, merged): A Gram 168
+  farms / 337.41ha / 56% agree / meanConf 0.603 `#7aa7d9`; B Cotton 84 / 220.6ha / 64% / 0.707
+  `#7ac74f`; C Sorghum 73 / 148.23ha / 47% / 0.461 `#f2d13c`; D Wheat 48 / 103.03ha / 58% / 0.477
+  `#e58bb0`; E Onion 34 / 49.5ha / 41% / 0.420 `#9b7bd4`; F Other 27 / 67.94ha / 48% / 0.474 `#e08a3c`;
+  G Maize 17 / 30.42ha / 59% / 0.464 `#57b8a2`. Artifacts live in `app/ml_data/`; refresh them from the source project
   with `scripts/import_ml_model.py`. The service lazy-loads and falls back to the field-only bundle
   when torch is unavailable, so the API boots without ML deps. In the UI, **Download ML crop report**
   (Results panel) downloads separate ML pages that include the current field/crop/period from the
   existing report on page 1. The model itself is unchanged (weights/architecture/training untouched;
-  only the inference season window shifted).
+  crop-type project untouched, already pushed as CropType@1360501; artifacts copied to
+  `app/ml_data`; only the inference season window shifted).
   - **Crop-cluster map (`/ml-clusters`, new tab):** open via the top-bar **Crop clusters ↗** link
-    (also Results → **Open crop-cluster map ↗**). Run: `start-app.bat` → sign in (any email, dev) →
+    (also Results → **Open crop-cluster map ↗**). The page is a left control panel + map on the
+    right: the left panel holds all controls (**Load Dhandhuka farms**, **Upload farms GeoJSON**,
+    **Farms to check** incl. the First-50 quick preview, **Run identification**, and the downloads),
+    and the map fills the right side. Run: `start-app.bat` → sign in (any email, dev) →
     **Crop clusters ↗** → **Load Dhandhuka farms (451)** → **Run identification** (~2 min full;
-    First-50 quick preview is faster; the server caches repeats). Legend selection: click a crop to
-    highlight all its clusters (others dim), click a cluster to show only it, and **Select all**
-    resets; a farm popup shows its cluster crop vs this-farm crop.
+    First-50 quick preview is faster; the server caches repeats). Uploaded/loaded farm polygons
+    have highlighted borders (2.2px base, 3.2px when selected). The legend is
+    one checkbox per crop plus a **Select all** checkbox on top: ticking a crop highlights only
+    its farms (others dim), and **Select all** shows every crop again. A farm popup shows
+    its cluster crop vs this-farm crop.
 
 ## NDVI history (database and worker)
 

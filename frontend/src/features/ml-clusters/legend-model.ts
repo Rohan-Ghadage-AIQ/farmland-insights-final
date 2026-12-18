@@ -1,9 +1,10 @@
 /**
  * Pure legend logic for the crop-cluster page: grouping clusters by their identified
- * crop, and the checkbox rules for which crops are highlighted on the map.
+ * crop, the checkbox rules for which crops are highlighted on the map, and evenly
+ * spaced (stride) sampling of farms for previews.
  */
 
-import type { MlClusterResult } from '@/api';
+import type { FarmCollection, MlClusterResult } from '@/api';
 
 export type ClusterSummary = MlClusterResult['clusters'][number];
 
@@ -61,4 +62,39 @@ export function toggleAllCrops(
   allCrops: readonly string[],
 ): Set<string> {
   return isAllSelected(selected, allCrops) ? new Set<string>() : new Set(allCrops);
+}
+
+/**
+ * Evenly spaced (stride) sample of a farm collection for previews: picks
+ * `round(i * (n - 1) / (limit - 1))` for i in [0, limit), deduped and in
+ * collection order, so a preview covers the whole area (and crop mix) rather
+ * than one corner of it. The endpoints are always included; a limit of 1
+ * returns the first feature. A null/non-finite limit, or a limit at or above
+ * the farm count, returns the collection unchanged; a limit of 0 or less
+ * returns an empty collection. The input is never mutated.
+ */
+export function strideSampleFeatures(
+  collection: FarmCollection,
+  limit: number | null | undefined,
+): FarmCollection {
+  if (limit === null || limit === undefined || !Number.isFinite(limit)) return collection;
+  const wanted = Math.trunc(limit);
+  if (wanted <= 0) return { ...collection, features: [] };
+  const count = collection.features.length;
+  if (wanted >= count) return collection;
+  if (wanted === 1) {
+    const first = collection.features[0];
+    return { ...collection, features: first === undefined ? [] : [first] };
+  }
+  const indices = new Set<number>();
+  for (let i = 0; i < wanted; i += 1) {
+    indices.add(Math.round((i * (count - 1)) / (wanted - 1)));
+  }
+  const features = [...indices]
+    .sort((a, b) => a - b)
+    .flatMap((index) => {
+      const feature = collection.features[index];
+      return feature === undefined ? [] : [feature];
+    });
+  return { ...collection, features };
 }

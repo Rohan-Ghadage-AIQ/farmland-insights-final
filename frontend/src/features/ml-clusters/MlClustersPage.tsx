@@ -32,16 +32,23 @@ import { ESRI_ATTRIBUTION, ESRI_IMAGERY_URL, ESRI_MAX_ZOOM } from '../map/basema
 import { downloadText } from '../results/download';
 import { escapeHtml } from '../results/report-html';
 import { buildClusterReport, clusterReportFilename } from './cluster-report';
-import { groupClustersByCrop, isAllSelected, toggleAllCrops, toggleCrop } from './legend-model';
+import {
+  groupClustersByCrop,
+  isAllSelected,
+  strideSampleFeatures,
+  toggleAllCrops,
+  toggleCrop,
+} from './legend-model';
 
 const BASEMAP_ID = 'ml-basemap';
 const FARMS_SOURCE_ID = 'ml-farms';
 const FARMS_FILL_ID = 'ml-farms-fill';
+const FARMS_HALO_ID = 'ml-farms-halo';
 const FARMS_OUTLINE_ID = 'ml-farms-outline';
 
 const FALLBACK_COLOR = '#8a968d';
 const GREY_FILL = '#8a968d';
-const GREY_OUTLINE = '#6b7280';
+const GREY_OUTLINE = '#374151';
 const DARK_OUTLINE = '#111827';
 
 // Roughly Dhandhuka, Gujarat: where the bundled sample farms are.
@@ -63,6 +70,7 @@ function selectionFillOpacity(
   coloured: boolean,
 ): number | ExpressionSpecification {
   if (!coloured) return 0.18;
+  if (allCrops.length > 0 && selectedCrops.size === 0) return 0.07;
   if (allCrops.length === 0 || isAllSelected(selectedCrops, allCrops)) return 0.55;
   return [
     'case',
@@ -77,13 +85,14 @@ function selectionLineWidth(
   allCrops: readonly string[],
   coloured: boolean,
 ): number | ExpressionSpecification {
-  if (!coloured) return 1.5;
-  if (allCrops.length === 0 || isAllSelected(selectedCrops, allCrops)) return 1.5;
+  if (!coloured) return 2.2;
+  if (allCrops.length > 0 && selectedCrops.size === 0) return 1.4;
+  if (allCrops.length === 0 || isAllSelected(selectedCrops, allCrops)) return 2.2;
   return [
     'case',
     ['in', ['get', 'clusterCrop'], ['literal', [...selectedCrops]]],
-    2.4,
-    0.8,
+    3.2,
+    1.4,
   ] as ExpressionSpecification;
 }
 
@@ -247,12 +256,14 @@ export function MlClustersPage() {
   const farmsRef = useRef<FarmCollection | null>(null);
   const resultRef = useRef<MlClusterResult | null>(null);
   const selectionRef = useRef<ReadonlySet<string>>(new Set());
+  const popupRef = useRef<Popup | null>(null);
 
   const [farms, setFarms] = useState<FarmCollection | null>(null);
   const [result, setResult] = useState<MlClusterResult | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
   const [running, setRunning] = useState(false);
   const [farmLimit, setFarmLimit] = useState<string>('all');
+  const [fullModel, setFullModel] = useState(false);
   const [selectedCrops, setSelectedCrops] = useState<ReadonlySet<string>>(new Set());
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -320,7 +331,11 @@ export function MlClustersPage() {
       `<p>This farm: ${escapeHtml(cropText)} (${escapeHtml(confidenceText)})</p>` +
       (mixed ? `<p><em>Individual call differs from its cluster.</em></p>` : '') +
       `</div>`;
-    new Popup({ closeButton: true }).setLngLat(event.lngLat).setHTML(html).addTo(map);
+    popupRef.current?.remove();
+    popupRef.current = new Popup({ closeButton: true })
+      .setLngLat(event.lngLat)
+      .setHTML(html)
+      .addTo(map);
   }, []);
 
   useEffect(() => {
@@ -385,12 +400,22 @@ export function MlClustersPage() {
           paint: { 'fill-color': GREY_FILL, 'fill-opacity': 0.18 },
         });
       }
+      // Halo under the coloured outline so every farm boundary stays visible
+      // when the map is zoomed out. Static white: also covers grey pre-run farms.
+      if (map.getLayer(FARMS_HALO_ID) === undefined) {
+        map.addLayer({
+          id: FARMS_HALO_ID,
+          type: 'line',
+          source: FARMS_SOURCE_ID,
+          paint: { 'line-color': '#ffffff', 'line-opacity': 0.55, 'line-width': 4.2 },
+        });
+      }
       if (map.getLayer(FARMS_OUTLINE_ID) === undefined) {
         map.addLayer({
           id: FARMS_OUTLINE_ID,
           type: 'line',
           source: FARMS_SOURCE_ID,
-          paint: { 'line-color': GREY_OUTLINE, 'line-width': 1.5 },
+          paint: { 'line-color': GREY_OUTLINE, 'line-width': 2.2, 'line-opacity': 0.95 },
         });
       }
       try {
@@ -504,10 +529,8 @@ export function MlClustersPage() {
     const loaded = farmsRef.current;
     if (loaded === null) return;
     const limit = farmLimit === 'all' ? null : Number(farmLimit);
-    const toIdentify =
-      limit === null || limit >= loaded.features.length
-        ? loaded
-        : { ...loaded, features: loaded.features.slice(0, limit) };
+    // Stride-sample evenly across all farms so previews cover the whole area.
+    const toIdentify = strideSampleFeatures(loaded, limit);
     setError(null);
     setStatus(
       `Extracting satellite signatures for ${String(toIdentify.features.length)} farms ` +
@@ -515,7 +538,7 @@ export function MlClustersPage() {
     );
     setRunning(true);
     try {
-      const identified = await endpoints.mlCluster(toIdentify);
+      const identified = await endpoints.mlCluster(toIdentify, { includePixels: fullModel });
       resultRef.current = identified;
       const allCrops = new Set(allCropsOf(identified));
       selectionRef.current = allCrops;
@@ -626,10 +649,28 @@ export function MlClustersPage() {
               }}
               className="border-border-strong bg-surface text-fg min-h-9 w-full rounded-control border px-2 text-sm"
             >
-              <option value="50">First 50 — quick preview</option>
-              <option value="100">First 100</option>
+              <option value="50">50 evenly sampled — quick preview</option>
+              <option value="100">100 evenly sampled</option>
               <option value="all">All farms</option>
             </select>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={fullModel}
+              disabled={running}
+              aria-label="Use full model (slower)"
+              onChange={(event) => {
+                setFullModel(event.target.checked);
+              }}
+              className="accent-emerald-600 mt-0.5 size-[18px] shrink-0"
+            />
+            <span className="flex flex-col">
+              <span>Use full model (slower)</span>
+              <span className="text-fg-muted text-xs font-normal">
+                Full model takes longer on large areas
+              </span>
+            </span>
           </label>
           <Button
             variant="primary"
@@ -644,8 +685,9 @@ export function MlClustersPage() {
             {running ? 'Identifying crops… (this can take a few minutes)' : 'Run identification'}
           </Button>
           <p className="text-fg-muted text-sm">
-            Tip: for a quick check choose “First 50”. Running all 451 farms takes about 2 minutes
-            (the server caches the result, so a second run is instant).
+            Tip: for a quick check choose “50 evenly sampled” — previews sample evenly across all
+            farms, so they cover the whole area. Running all 451 farms takes about 2 minutes (the
+            server caches the result, so a second run is instant).
           </p>
           <Button
             variant="secondary"
@@ -713,7 +755,9 @@ export function MlClustersPage() {
                 if (element !== null) element.indeterminate = someSelected && !allSelected;
               }}
               onChange={() => {
-                setSelectedCrops((previous) => toggleAllCrops(previous, allCrops));
+                const next = toggleAllCrops(selectedCrops, allCrops);
+                selectionRef.current = next;
+                setSelectedCrops(next);
               }}
               className="accent-emerald-600 size-[18px] shrink-0"
             />
@@ -737,7 +781,9 @@ export function MlClustersPage() {
                         type="checkbox"
                         checked={selectedCrops.has(group.crop)}
                         onChange={() => {
-                          setSelectedCrops((previous) => toggleCrop(previous, group.crop));
+                          const next = toggleCrop(selectedCrops, group.crop);
+                          selectionRef.current = next;
+                          setSelectedCrops(next);
                         }}
                         aria-label={`Highlight ${group.crop} farms`}
                         className="accent-emerald-600 mt-0.5 size-[18px] shrink-0"

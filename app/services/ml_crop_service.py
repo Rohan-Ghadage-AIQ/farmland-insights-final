@@ -55,7 +55,7 @@ MAX_FIELDS = 5000
 # Multi-farm clustering (/ml/cluster-geojson): deterministic palette, cycled.
 CLUSTER_PALETTE = ["#7aa7d9", "#7ac74f", "#f2d13c", "#e58bb0", "#9b7bd4",
                    "#e08a3c", "#57b8a2", "#d9534f", "#5b8dd9", "#8a968d",
-                   "#4c9f70", "#b5651d"]
+                   "#4c9f70", "#b5651d", "#00bcd4", "#c2185b"]
 CLUSTER_INDICES = ["NDVI", "EVI", "NDMI", "NDRE", "SAVI", "GNDVI", "VV", "VH", "VH_VV", "RVI"]
 CLUSTER_SEASON_START = "2025-09-01"
 CLUSTER_SEASON_END = "2026-04-30"
@@ -744,11 +744,11 @@ def _cluster_signatures(signatures, probs, classes, areas=None):
     predicted_idx = np.argmax(pr, axis=1)
     max_prob = pr[np.arange(n_farms), predicted_idx] if n_farms else np.zeros(0)
 
-    # Qualifying crops: predicted for a meaningful number of farms. Every such
+    # Qualifying crops: count >= max(3, ceil(0.01 * n_farms)). Every such
     # crop must end up naming at least one cluster (see coverage loop below).
     prediction_counts = (np.bincount(predicted_idx, minlength=len(cls))
                          if len(cls) else np.zeros(0, dtype=int))
-    qualifying_threshold = max(5, int(np.ceil(0.02 * n_farms)))
+    qualifying_threshold = max(3, int(np.ceil(0.01 * n_farms)))
     qualifying_idx = [int(i) for i, count in enumerate(prediction_counts)
                       if int(count) >= qualifying_threshold]
 
@@ -836,11 +836,11 @@ def _cluster_signatures(signatures, probs, classes, areas=None):
     # are rebuilt. Deterministic: missing crops are tried by predicted count
     # desc then class index; cluster ties by size desc then raw label asc.
     # This also runs for n_farms < 30 (other than the unchanged n_farms == 1):
-    # a qualifying crop there needs >= 5 farms, which is possible for
-    # 5 <= n_farms < 30, and the initial k=min(3, n) may merge it away.
+    # a qualifying crop there needs >= 3 farms, which is possible for
+    # 3 <= n_farms < 30, and the initial k=min(3, n) may merge it away.
     if n_farms > 1:
-        for _split_round in range(10):
-            if len(infos) >= 12:
+        for _split_round in range(14):
+            if len(infos) >= 14:
                 break
             named_crops = {info["crop"] for info in infos}
             missing_idx = [idx for idx in qualifying_idx if cls[idx] not in named_crops]
@@ -850,7 +850,7 @@ def _cluster_signatures(signatures, probs, classes, areas=None):
 
             did_split = False
             for crop_idx in missing_idx:
-                if len(infos) >= 12:
+                if len(infos) >= 14:
                     break
                 best_old_label = None
                 best_members = None
@@ -891,6 +891,44 @@ def _cluster_signatures(signatures, probs, classes, areas=None):
             if not did_split:
                 break
             labels, infos = _build_infos(raw_labels)
+
+    # One cluster per crop for display: signature sub-groups that the model
+    # names with the same crop are merged (the map/legend key is the crop).
+    if infos:
+        merged_by_crop: dict[str, list[int]] = {}
+        crop_order: list[str] = []
+        for info in infos:
+            crop_name = str(info["crop"])
+            if crop_name not in merged_by_crop:
+                merged_by_crop[crop_name] = []
+                crop_order.append(crop_name)
+            merged_by_crop[crop_name].extend(int(m) for m in info["members"])
+        if len(merged_by_crop) < len(infos):
+            merged_infos = []
+            for crop_name in crop_order:
+                members = np.array(sorted(merged_by_crop[crop_name]), dtype=int)
+                crop_idx = cls.index(crop_name) if crop_name in cls else -1
+                pred_in = predicted_idx[members]
+                majority = pred_in == crop_idx
+                merged_infos.append({
+                    "crop": crop_name,
+                    "farms": int(len(members)),
+                    "areaHa": round(float(area_arr[members].sum()), 2),
+                    "agreementShare": round(float(majority.mean()), 4) if len(members) else 0.0,
+                    "meanConfidence": round(
+                        float(max_prob[members][majority].mean()) if majority.any() else 0.0, 4),
+                    "members": [int(m) for m in members],
+                })
+            merged_infos.sort(key=lambda d: (-d["farms"], d["crop"]))
+            old_to_new = {}
+            for new_idx, info in enumerate(merged_infos):
+                info["id"] = _cluster_label(new_idx)
+                info["color"] = CLUSTER_PALETTE[new_idx % len(CLUSTER_PALETTE)]
+                info["label_index"] = int(new_idx)
+                for m in info["members"]:
+                    old_to_new[m] = int(new_idx)
+            labels = np.array([old_to_new[int(i)] for i in range(len(labels))], dtype=int)
+            infos = merged_infos
 
     return labels, infos
 

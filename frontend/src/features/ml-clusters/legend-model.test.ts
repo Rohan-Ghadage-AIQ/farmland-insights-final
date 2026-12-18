@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import type { FarmCollection } from '@/api';
 import {
   groupClustersByCrop,
   isAllSelected,
+  strideSampleFeatures,
   toggleAllCrops,
   toggleCrop,
   type ClusterSummary,
@@ -72,5 +74,62 @@ describe('toggleAllCrops / isAllSelected', () => {
 
   it('clears all crops when every crop is already selected', () => {
     expect(toggleAllCrops(new Set(allCrops), allCrops)).toEqual(new Set());
+  });
+});
+
+function farmCollection(count: number): FarmCollection {
+  return {
+    type: 'FeatureCollection',
+    features: Array.from({ length: count }, (_, index) => ({
+      type: 'Feature',
+      properties: { index },
+    })),
+  };
+}
+
+describe('strideSampleFeatures', () => {
+  it('picks endpoints with even spacing: 451 farms sampled to 50', () => {
+    const collection = farmCollection(451);
+    const sampled = strideSampleFeatures(collection, 50);
+    const indices = sampled.features.map((feature) => collection.features.indexOf(feature));
+
+    expect(sampled.features).toHaveLength(50);
+    expect(new Set(indices).size).toBe(50);
+    expect(indices[0]).toBe(0);
+    expect(indices[indices.length - 1]).toBe(450);
+    expect(
+      indices.every((value, i) => i === 0 || value > (indices[i - 1] ?? Number.NEGATIVE_INFINITY)),
+    ).toBe(true);
+    // Even spacing between the endpoints, rounded.
+    expect(indices).toEqual(Array.from({ length: 50 }, (_, i) => Math.round((i * 450) / 49)));
+    expect(collection.features).toHaveLength(451);
+  });
+
+  it('returns the collection unchanged when limit is null or at/above the count', () => {
+    const collection = farmCollection(10);
+    expect(strideSampleFeatures(collection, null)).toBe(collection);
+    expect(strideSampleFeatures(collection, 10)).toBe(collection);
+    expect(strideSampleFeatures(collection, 500)).toBe(collection);
+  });
+
+  it('returns the first feature for a limit of 1', () => {
+    const collection = farmCollection(451);
+    const sampled = strideSampleFeatures(collection, 1);
+    expect(sampled.features).toEqual([collection.features[0]]);
+  });
+
+  it('returns no features for a limit of 0 or less', () => {
+    const collection = farmCollection(10);
+    expect(strideSampleFeatures(collection, 0).features).toEqual([]);
+    expect(strideSampleFeatures(collection, -5).features).toEqual([]);
+    expect(collection.features).toHaveLength(10);
+  });
+
+  it('picks both endpoints for a limit of 2', () => {
+    const collection = farmCollection(100);
+    expect(strideSampleFeatures(collection, 2).features).toEqual([
+      collection.features[0],
+      collection.features[99],
+    ]);
   });
 });

@@ -166,7 +166,8 @@ def test_cluster_signatures_single_farm() -> None:
 
 
 def test_cluster_signatures_covers_every_qualifying_crop() -> None:
-    # 6 crops, 10 farms each (>= the qualifying threshold of 5). Signatures
+    # 6 crops, 10 farms each (well above the qualifying threshold
+    # max(3, ceil(0.01 * 60)) = 3). Signatures
     # form 3 close pairs far apart from each other, so silhouette prefers
     # k=3 (each pair merged, one crop of each pair unnamed by mean-probability
     # tie-break) and the coverage loop must split each merged cluster until
@@ -195,14 +196,78 @@ def test_cluster_signatures_covers_every_qualifying_crop() -> None:
     # there are at least as many clusters as qualifying crops.
     assert {info["crop"] for info in infos} >= set(classes)
     assert len(infos) >= len(classes)
-    assert len(infos) <= 12
-    assert len(service.CLUSTER_PALETTE) == 12
-    assert len(set(service.CLUSTER_PALETTE)) == 12
+    assert len(infos) <= 14
+    assert len(service.CLUSTER_PALETTE) == 14
+    assert len(set(service.CLUSTER_PALETTE)) == 14
     # Labels/infos stay consistent after any coverage splits.
     assert [info["color"] for info in infos] == service.CLUSTER_PALETTE[:len(infos)]
     assert sorted(m for info in infos for m in info["members"]) == list(range(len(sig)))
     for info in infos:
         assert int(labels[info["members"][0]]) == info["label_index"]
+
+
+def test_cluster_signatures_rare_crop_with_3_of_100_farms_is_named() -> None:
+    # At n=100 the qualifying threshold is max(3, ceil(0.01 * 100)) = 3, so a
+    # crop predicted for only 3 farms (3%, and >= 3) now qualifies -- under the
+    # old max(5, ceil(0.02 * n)) = 5 threshold it did not. Sorghum sits 0.4
+    # from Wheat along every signature feature (a close pair far from Gram at
+    # 10 and Cotton at 20), so silhouette prefers merging the pair under
+    # Wheat; the coverage loop must split that cluster to name Sorghum.
+    classes = ["Wheat", "Sorghum", "Gram", "Cotton"]
+    counts = [47, 3, 25, 25]  # sums to 100; Sorghum is the rare crop
+    positions = np.array([0.0, 0.4, 10.0, 20.0])
+    centers = np.repeat(positions[:, None], 4, axis=1)
+    rng = np.random.default_rng(42)
+    sig = np.vstack([
+        center + rng.normal(0.0, 0.05, size=(count, center.size))
+        for center, count in zip(centers, counts)
+    ])
+    assert len(sig) == 100
+    probs = np.full((len(sig), len(classes)), 0.02)
+    start = 0
+    for crop_idx, count in enumerate(counts):
+        probs[start:start + count, crop_idx] = 0.9
+        start += count
+    probs = probs / probs.sum(axis=1, keepdims=True)
+
+    labels, infos = service._cluster_signatures(
+        sig, probs, classes, areas=np.ones(len(sig)))
+
+    by_crop = {info["crop"]: info for info in infos}
+    assert "Sorghum" in by_crop
+    # The rare crop's named cluster holds exactly its 3 predicted farms
+    # (rows 47..49), and every farm is in exactly one cluster.
+    assert by_crop["Sorghum"]["farms"] == 3
+    assert set(by_crop["Sorghum"]["members"]) == {47, 48, 49}
+    assert {info["crop"] for info in infos} >= set(classes)
+    assert sorted(m for info in infos for m in info["members"]) == list(range(len(sig)))
+    for info in infos:
+        assert int(labels[info["members"][0]]) == info["label_index"]
+
+
+def test_cluster_signatures_merges_same_crop_subclusters() -> None:
+    # Two far-apart signature groups, both majority/mean Wheat: they must
+    # merge into ONE displayed cluster per crop (one color per crop).
+    classes = ["Wheat", "Gram", "Cotton"]
+    rng = np.random.default_rng(7)
+    sig = np.vstack([
+        np.repeat(0.0, 4) + rng.normal(0.0, 0.05, size=(15, 4)),
+        np.repeat(10.0, 4) + rng.normal(0.0, 0.05, size=(15, 4)),
+    ])
+    # classes order is [Wheat, Gram, Cotton]; make Wheat the winner in both groups.
+    probs = np.full((30, 3), 0.05)
+    probs[:15, 0] = 0.9
+    probs[15:, 0] = 0.6
+    probs[15:, 1] = 0.3
+    probs = probs / probs.sum(axis=1, keepdims=True)
+
+    _labels, infos = service._cluster_signatures(
+        sig, probs, classes, areas=np.ones(len(sig)))
+
+    assert len(infos) == 1
+    assert infos[0]["crop"] == "Wheat"
+    assert infos[0]["farms"] == 30
+    assert infos[0]["agreementShare"] == pytest.approx(1.0)
 
 
 # ----------------------------------------------------------------- endpoints
