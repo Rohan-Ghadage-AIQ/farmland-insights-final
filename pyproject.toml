@@ -30,6 +30,9 @@ dependencies = [
     "xgboost>=2.0",
     "torch",
     "python-multipart>=0.0.9",
+    "scikit-image>=0.26.0",
+    # Server-side PDF report (/api/v1/ml/report-pdf): pure-Python PDF layout.
+    "reportlab>=4",
 ]
 
 [dependency-groups]

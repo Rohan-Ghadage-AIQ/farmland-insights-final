@@ -387,6 +387,8 @@ export const mlClusterResultSchema = z.object({
         areaHa: z.number().default(0),
         agreementShare: z.number().default(0),
         meanConfidence: z.number().default(0),
+        // Per-cluster season spectral indices (e.g. NDVI_peak, VV_mean); {} from older servers.
+        indices: z.record(z.string(), z.number().nullable()).default({}),
       }),
     )
     .default([]),
@@ -400,6 +402,8 @@ export const mlClusterResultSchema = z.object({
         cluster: z.string().nullable().default(null),
         clusterCrop: z.string().nullable().default(null),
         color: z.string().nullable().default(null),
+        // This farm's own-crop colour; independent of the (batch-dependent) cluster colour.
+        cropColor: z.string().nullable().default(null),
         top: z
           .array(z.object({ crop: z.string().default(''), prob: z.number().default(0) }))
           .default([]),

@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 
 os.environ["SATELLITE_PROVIDER"] = "stac"  # must be set before app settings are read
+os.environ.pop("PROJ_LIB", None)  # stale system PROJ breaks pyproj transforms; use bundled data
 
 from fastapi import FastAPI  # noqa: E402
 from pydantic import BaseModel  # noqa: E402

@@ -56,7 +56,35 @@ MAX_FIELDS = 5000
 CLUSTER_PALETTE = ["#7aa7d9", "#7ac74f", "#f2d13c", "#e58bb0", "#9b7bd4",
                    "#e08a3c", "#57b8a2", "#d9534f", "#5b8dd9", "#8a968d",
                    "#4c9f70", "#b5651d", "#00bcd4", "#c2185b"]
+# Deterministic colour by the farm's OWN predicted crop (stable across
+# runs/AOIs), for the 10 trained classes. Unknown crops fall back to
+# CROP_COLOR_FALLBACK. This is separate from the cluster palette above:
+# features/predictions keep their cluster ``color`` for compatibility and
+# additionally carry this per-crop ``cropColor``.
+CROP_COLORS: dict[str, str] = {
+    "Brinjal": "#9a7bd4",
+    "Cotton": "#b8a888",
+    "Gram": "#7ac74f",
+    "Maize": "#d9534f",
+    "Onion": "#e08a3c",
+    "Other": "#8a968d",
+    "Sorghum": "#7aa7d9",
+    "Soybean": "#57b8a2",
+    "Sugarcane": "#e58bb0",
+    "Wheat": "#f2d13c",
+}
+CROP_COLOR_FALLBACK = "#8a968d"
+
+
+def _crop_color(crop: Any) -> str:
+    """Stable colour for a predicted crop name (fallback for unknown/None-ish names)."""
+    return CROP_COLORS.get(str(crop), CROP_COLOR_FALLBACK)
+
+
 CLUSTER_INDICES = ["NDVI", "EVI", "NDMI", "NDRE", "SAVI", "GNDVI", "VV", "VH", "VH_VV", "RVI"]
+# Same 10 channels summarised per cluster in clusters[].indices (see
+# _per_cluster_indices): per farm mean/peak over t00..t23, median over farms.
+FEATURES_ALL = list(CLUSTER_INDICES)
 CLUSTER_SEASON_START = "2025-09-01"
 CLUSTER_SEASON_END = "2026-04-30"
 
@@ -675,6 +703,106 @@ def _cluster_label(index: int) -> str:
     return label
 
 
+def _per_cluster_indices(wide, field_ids, infos) -> list[dict[str, Any]]:
+    """Median per-cluster spectral indices from the wide signature frame.
+
+    For each feature in FEATURES_ALL, per farm take the mean and the peak
+    (max) over its available ``<FEAT>_t00..t23`` columns (finite values
+    only); for each final cluster take the median across member farms.
+    Returns one dict per info (aligned with ``infos``) with 20 keys
+    ``<FEAT>_mean`` / ``<FEAT>_peak``, rounded to 3 decimals, or None when
+    unavailable (feature columns missing, or no finite values).
+
+    ``wide`` rows are aligned positionally with ``field_ids`` (the
+    _predict_long_internal contract: wide is indexed by field_id in that
+    same order). Member indices in ``infos`` are positions into
+    ``field_ids``.
+    """
+    import numpy as np
+
+    fids = [str(f) for f in field_ids]
+    n_farms = len(fids)
+
+    # Align wide rows to field_ids: positional when lengths match, else
+    # by field_id (frame index or a field_id column) when possible.
+    frame = wide
+    if frame is not None and len(frame) != n_farms:
+        aligned = None
+        try:
+            idx_str = [str(v) for v in frame.index]
+            if set(fids).issubset(set(idx_str)):
+                tmp = frame.copy()
+                tmp.index = idx_str
+                aligned = tmp.reindex(fids)
+        except Exception:
+            aligned = None
+        if aligned is None:
+            try:
+                if "field_id" in frame.columns:
+                    aligned = frame.set_index(
+                        frame["field_id"].astype(str)).reindex(fids)
+            except Exception:
+                aligned = None
+        if aligned is not None:
+            frame = aligned
+
+    # Per-farm summaries: feat -> (mean array, peak array), NaN if unavailable.
+    per_farm: dict[str, tuple[Any, Any]] = {}
+    for feat in FEATURES_ALL:
+        mean_arr = np.full(n_farms, np.nan, dtype=float)
+        peak_arr = np.full(n_farms, np.nan, dtype=float)
+        if frame is not None and n_farms:
+            cols = [f"{feat}_t{t:02d}" for t in range(N_PERIODS)
+                    if f"{feat}_t{t:02d}" in frame.columns]
+            if cols:
+                try:
+                    mat = frame.reindex(columns=cols).to_numpy(dtype=float)
+                except Exception:
+                    mat = None
+                if mat is not None and mat.ndim == 2 and mat.shape[1]:
+                    if mat.shape[0] != n_farms:
+                        # Positional best effort: pad/truncate to n_farms rows.
+                        fitted = np.full((n_farms, mat.shape[1]), np.nan)
+                        take = min(n_farms, mat.shape[0])
+                        fitted[:take] = mat[:take]
+                        mat = fitted
+                    finite = np.isfinite(mat)
+                    counts = finite.sum(axis=1)
+                    clean = np.where(finite, mat, 0.0)
+                    mean_arr = np.where(
+                        counts > 0,
+                        clean.sum(axis=1) / np.maximum(counts, 1),
+                        np.nan,
+                    )
+                    peak_arr = np.where(
+                        counts > 0,
+                        np.where(finite, mat, -np.inf).max(axis=1),
+                        np.nan,
+                    )
+        per_farm[feat] = (mean_arr, peak_arr)
+
+    def _round3(value: float) -> float | None:
+        if not np.isfinite(value):
+            return None
+        rounded = round(float(value), 3)
+        return 0.0 if rounded == 0 else rounded
+
+    out: list[dict[str, Any]] = []
+    for info in infos:
+        members = [int(m) for m in info.get("members", []) if 0 <= int(m) < n_farms]
+        idx = np.asarray(members, dtype=int)
+        summary: dict[str, Any] = {}
+        for feat in FEATURES_ALL:
+            mean_arr, peak_arr = per_farm[feat]
+            for stat_name, arr in (("mean", mean_arr), ("peak", peak_arr)):
+                values = arr[idx] if len(idx) else np.zeros(0, dtype=float)
+                values = values[np.isfinite(values)] if len(values) else values
+                median = float(np.median(values)) if len(values) else float("nan")
+                summary[f"{feat}_{stat_name}"] = _round3(median)
+        out.append(summary)
+    return out
+
+
 def sample_farms_geojson() -> dict[str, Any]:
     """Bundled sample farms (Dhandhuka, 451 polygons) for /ml/sample-farms."""
     path = ML_DIR / "dhandhuka_farms.geojson"
@@ -706,7 +834,10 @@ def _cluster_signatures(signatures, probs, classes, areas=None):
     is an int ndarray of sorted-cluster indices (0 = largest cluster) aligned
     with the input rows, and each info dict has id/crop/color/farms/areaHa/
     agreementShare/meanConfidence plus ``members`` (input row indices) and
-    ``label_index``.
+    ``label_index``. After the coverage and merge-per-crop steps, clusters
+    smaller than ``max(3, ceil(0.01 * n_farms))`` farms are absorbed into
+    their nearest cluster (see _absorb_tiny_clusters), unless only one
+    cluster remains.
     """
     import numpy as np
     from sklearn.cluster import KMeans
@@ -892,43 +1023,115 @@ def _cluster_signatures(signatures, probs, classes, areas=None):
                 break
             labels, infos = _build_infos(raw_labels)
 
-    # One cluster per crop for display: signature sub-groups that the model
-    # names with the same crop are merged (the map/legend key is the crop).
-    if infos:
+    def _merge_by_crop(current_labels, current_infos):
+        """One cluster per crop for display: signature sub-groups that the
+        model names with the same crop are merged (the map/legend key is
+        the crop). Returns the inputs unchanged when no crop names two
+        clusters. Merged clusters keep their shared crop name; agreement
+        is the share of members predicted as that crop.
+        """
+        if not current_infos:
+            return current_labels, current_infos
         merged_by_crop: dict[str, list[int]] = {}
         crop_order: list[str] = []
-        for info in infos:
+        for info in current_infos:
             crop_name = str(info["crop"])
             if crop_name not in merged_by_crop:
                 merged_by_crop[crop_name] = []
                 crop_order.append(crop_name)
             merged_by_crop[crop_name].extend(int(m) for m in info["members"])
-        if len(merged_by_crop) < len(infos):
-            merged_infos = []
-            for crop_name in crop_order:
-                members = np.array(sorted(merged_by_crop[crop_name]), dtype=int)
-                crop_idx = cls.index(crop_name) if crop_name in cls else -1
-                pred_in = predicted_idx[members]
-                majority = pred_in == crop_idx
-                merged_infos.append({
-                    "crop": crop_name,
-                    "farms": int(len(members)),
-                    "areaHa": round(float(area_arr[members].sum()), 2),
-                    "agreementShare": round(float(majority.mean()), 4) if len(members) else 0.0,
-                    "meanConfidence": round(
-                        float(max_prob[members][majority].mean()) if majority.any() else 0.0, 4),
-                    "members": [int(m) for m in members],
-                })
-            merged_infos.sort(key=lambda d: (-d["farms"], d["crop"]))
-            old_to_new = {}
-            for new_idx, info in enumerate(merged_infos):
-                info["id"] = _cluster_label(new_idx)
-                info["color"] = CLUSTER_PALETTE[new_idx % len(CLUSTER_PALETTE)]
-                info["label_index"] = int(new_idx)
-                for m in info["members"]:
-                    old_to_new[m] = int(new_idx)
-            labels = np.array([old_to_new[int(i)] for i in range(len(labels))], dtype=int)
-            infos = merged_infos
+        if len(merged_by_crop) >= len(current_infos):
+            return current_labels, current_infos
+        merged_infos = []
+        for crop_name in crop_order:
+            members = np.array(sorted(merged_by_crop[crop_name]), dtype=int)
+            crop_idx = cls.index(crop_name) if crop_name in cls else -1
+            pred_in = predicted_idx[members]
+            majority = pred_in == crop_idx
+            merged_infos.append({
+                "crop": crop_name,
+                "farms": int(len(members)),
+                "areaHa": round(float(area_arr[members].sum()), 2),
+                "agreementShare": round(float(majority.mean()), 4) if len(members) else 0.0,
+                "meanConfidence": round(
+                    float(max_prob[members][majority].mean()) if majority.any() else 0.0, 4),
+                "members": [int(m) for m in members],
+            })
+        merged_infos.sort(key=lambda d: (-d["farms"], d["crop"]))
+        old_to_new = {}
+        for new_idx, info in enumerate(merged_infos):
+            info["id"] = _cluster_label(new_idx)
+            info["color"] = CLUSTER_PALETTE[new_idx % len(CLUSTER_PALETTE)]
+            info["label_index"] = int(new_idx)
+            for m in info["members"]:
+                old_to_new[m] = int(new_idx)
+        merged_labels = np.array(
+            [old_to_new[int(i)] for i in range(len(current_labels))], dtype=int)
+        return merged_labels, merged_infos
+
+    def _absorb_tiny_clusters(current_labels, current_infos):
+        """Absorb clusters with < threshold farms into their nearest cluster.
+
+        Runs after the merge-per-crop step. While more than one cluster
+        exists and the smallest cluster has fewer than
+        ``max(3, ceil(0.01 * n_farms))`` farms (the qualifying-crop
+        threshold), merge that cluster's members into the nearest other
+        cluster by Euclidean distance between signature centroids in the
+        scaled/PCA ``space`` already computed above. The merged cluster is
+        rebuilt via _build_infos (mean-probability naming over all merged
+        members -- the name may change -- plus agreement/meanConfidence/
+        area, sorted labels/colours), then _merge_by_crop re-collapses any
+        duplicate crop names the rename may have created. Deterministic
+        tie-breaks by cluster index: the smallest-by-(farms, label_index)
+        cluster is absorbed, and exact distance ties keep the other
+        cluster with the lowest label_index (strict ``<`` scan in
+        label_index order). Capped at the initial number of clusters
+        rounds; every farm stays assigned exactly once.
+        """
+        if len(current_infos) <= 1:
+            return current_labels, current_infos
+        tiny_threshold = qualifying_threshold
+        # Sorted labels double as raw labels for _build_infos (grouping
+        # only; ordering/colour are re-derived there by size desc).
+        work = np.asarray(current_labels, dtype=int).copy()
+        for _round in range(len(current_infos)):
+            if len(current_infos) <= 1:
+                break
+            ordered = sorted(current_infos, key=lambda d: int(d["label_index"]))
+            tiny_info = min(
+                ordered, key=lambda d: (int(d["farms"]), int(d["label_index"])))
+            if int(tiny_info["farms"]) >= tiny_threshold:
+                break
+            tiny_members = np.array(
+                [int(m) for m in tiny_info["members"]], dtype=int)
+            if not len(tiny_members):
+                break
+            tiny_centroid = space[tiny_members].mean(axis=0)
+            target_info = None
+            best_dist = None
+            for info in ordered:
+                if int(info["label_index"]) == int(tiny_info["label_index"]):
+                    continue
+                members = np.array([int(m) for m in info["members"]], dtype=int)
+                if not len(members):
+                    continue
+                dist = float(np.linalg.norm(tiny_centroid - space[members].mean(axis=0)))
+                if not np.isfinite(dist):
+                    dist = float("inf")
+                if best_dist is None or dist < best_dist:
+                    best_dist = dist
+                    target_info = info
+            if target_info is None:
+                break
+            work[tiny_members] = int(target_info["label_index"])
+            new_labels, new_infos = _build_infos(work)
+            new_labels, new_infos = _merge_by_crop(new_labels, new_infos)
+            current_labels, current_infos = new_labels, new_infos
+            work = np.asarray(current_labels, dtype=int).copy()
+        return current_labels, current_infos
+
+    labels, infos = _merge_by_crop(labels, infos)
+    labels, infos = _absorb_tiny_clusters(labels, infos)
 
     return labels, infos
 
@@ -1068,6 +1271,7 @@ def cluster_geojson(geojson: dict, season_start: str = CLUSTER_SEASON_START,
     areas_aligned = np.array([area_by_id.get(fid, 0.0) for fid in field_ids], dtype=float)
 
     _labels, infos = _cluster_signatures(signatures, probs, cls, areas=areas_aligned)
+    cluster_indices = _per_cluster_indices(wide, field_ids, infos)
     info_by_member: dict[int, dict[str, Any]] = {}
     for info in infos:
         for m in info["members"]:
@@ -1085,6 +1289,7 @@ def cluster_geojson(geojson: dict, season_start: str = CLUSTER_SEASON_START,
             "cluster": info["id"] if info else None,
             "clusterCrop": info["crop"] if info else None,
             "color": info["color"] if info else None,
+            "cropColor": _crop_color(predicted),
             "top": [{"crop": cls[int(j)], "prob": round(float(probs[i, j]), 4)} for j in order[:top_k_clamped]],
         }
         predictions_by_id[str(fid)] = entry
@@ -1103,12 +1308,14 @@ def cluster_geojson(geojson: dict, season_start: str = CLUSTER_SEASON_START,
             props["clusterCrop"] = pred["clusterCrop"]
             props["crop"] = pred["predicted"]
             props["color"] = pred["color"]
+            props["cropColor"] = pred["cropColor"]
             props["confidence"] = pred["confidence"]
         else:
             props["cluster"] = None
             props["clusterCrop"] = None
             props["crop"] = None
             props["color"] = None
+            props["cropColor"] = None
             props["confidence"] = None
         new_feat["properties"] = props
         enriched_features.append(new_feat)
@@ -1121,7 +1328,8 @@ def cluster_geojson(geojson: dict, season_start: str = CLUSTER_SEASON_START,
         "areaHa": info["areaHa"],
         "agreementShare": info["agreementShare"],
         "meanConfidence": info["meanConfidence"],
-    } for info in infos]
+        "indices": indices,
+    } for info, indices in zip(infos, cluster_indices)]
 
     result = {
         "seasonWindow": {"start": season_start, "end": season_end, "periods": N_PERIODS},
@@ -1137,3 +1345,27 @@ def cluster_geojson(geojson: dict, season_start: str = CLUSTER_SEASON_START,
         while len(_cluster_cache) > _MAX_CLUSTER_CACHE:
             _cluster_cache.pop(next(iter(_cluster_cache)), None)
     return result
+
+
+def delineate_and_cluster(geojson: dict, season_start: str = CLUSTER_SEASON_START,
+                          season_end: str = CLUSTER_SEASON_END, include_pixels: bool = False,
+                          target_field_ha: float = 1.0, top_k: int = 3) -> dict[str, Any]:
+    """Delineate fields in an AOI with the boundary model, then cluster them.
+
+    Same return contract as :func:`cluster_geojson`. The identification
+    (clustering) season is ``season_start``/``season_end``; when those are
+    the cluster defaults, delineation uses the experimentally tuned
+    ``model_delineation.DEFAULT_SEASON_*`` composite window instead
+    (a short window cannot serve as the 24-period clustering season).
+    """
+    from app.services import model_delineation
+
+    season_start, season_end = str(season_start), str(season_end)
+    delin_start, delin_end = season_start, season_end
+    if (season_start, season_end) == (CLUSTER_SEASON_START, CLUSTER_SEASON_END):
+        delin_start = model_delineation.DEFAULT_SEASON_START
+        delin_end = model_delineation.DEFAULT_SEASON_END
+    farms_fc = model_delineation.delineate_geojson_model(
+        geojson, delin_start, delin_end, target_field_ha=float(target_field_ha))
+    return cluster_geojson(farms_fc, season_start=season_start, season_end=season_end,
+                           include_pixels=bool(include_pixels), top_k=top_k)

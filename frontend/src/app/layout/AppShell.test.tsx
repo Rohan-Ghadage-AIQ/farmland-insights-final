@@ -124,6 +124,20 @@ describe('AppShell on a wide screen', () => {
     expect(within(bar).getByRole('button', { name: 'Hide inspector' })).toBeInTheDocument();
   });
 
+  it('offers crop clusters and delineate fields links opening in a new tab', () => {
+    renderShell();
+    const bar = screen.getByRole('banner');
+
+    expect(within(bar).getByRole('link', { name: 'Crop clusters ↗' })).toHaveAttribute(
+      'href',
+      '/ml-clusters',
+    );
+    const delineate = within(bar).getByRole('link', { name: 'Delineate fields ↗' });
+    expect(delineate).toHaveAttribute('href', '/ml-delineate');
+    expect(delineate).toHaveAttribute('target', '_blank');
+    expect(delineate).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
   it('offers a skip link straight to the map', () => {
     renderShell();
 

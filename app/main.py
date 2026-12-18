@@ -1,3 +1,9 @@
+import os as _os
+
+# A stale system PROJ_LIB (old PostgreSQL/PostGIS proj.db) makes pyproj/rasterio
+# transforms silently wrong app-wide; use the wheel-bundled PROJ data instead.
+_os.environ.pop("PROJ_LIB", None)
+
 from time import perf_counter
 
 from fastapi import FastAPI, Request

@@ -92,6 +92,24 @@ Other endpoints:
     one checkbox per crop plus a **Select all** checkbox on top: ticking a crop highlights only
     its farms (others dim), and **Select all** shows every crop again. A farm popup shows
     its cluster crop vs this-farm crop.
+  - **Field delineation (`/ml-delineate`, new tab):** a separate page in locked AOI mode,
+    distinct from `/ml-clusters` (locked farm-polygons mode, unchanged pushed behaviour).
+    Backend `POST /api/v1/ml/delineate-identify` uses the `best_model.pth` U-Net boundary
+    detector (input: Sentinel-2 RGB peak-window composite upscaled x10/3 to ~3m, zscore
+    norm; boundary prob threshold 0.3; watershed polygonize). Model weights/architecture
+    are unchanged and the crop-type project is untouched. **Seed-splitting fix:** mega-components
+    (interiors leaking through weak boundary gaps) are split at distance-transform peaks —
+    this rescued the 47ha part-final AOI from 1 field to 12 fields. Quality on the 181ha
+    test AOI vs 53 known farms: median IoU 0.564 with seed-splitting (0.617 gated-rectangle
+    variant, 0.183 original SLIC). Latest part-final live result (47.4ha AOI, seed-split
+    build): 12 delineated fields — Cluster A Sorghum 5 fields / 19.47ha / 80% agree /
+    meanConf 0.506 · B Other 4 / 19.32ha / 50% / 0.320 · C Onion 3 / 8.45ha / 67% / 0.396
+    (**agreement %** = share of fields in the cluster whose own model prediction equals
+    the cluster crop name). Rectangular parcel output is being finalized; see code defaults
+    (the part-final run itself measured median rectangularity 0.76; a previous gated run on
+    the test AOI measured median rect 1.000, 83.6% >=0.95). Run: restart `start-app.bat` →
+    sign in → top bar **Delineate fields ↗** (new tab) → **Upload AOI polygon GeoJSON** →
+    **Run “Delineate + identify crops”** (several minutes; area limit 2,000 ha).
 
 ## NDVI history (database and worker)
 

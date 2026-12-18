@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { FarmCollection } from '@/api';
 import {
   groupClustersByCrop,
+  groupPredictionsByCrop,
   isAllSelected,
   strideSampleFeatures,
   toggleAllCrops,
   toggleCrop,
   type ClusterSummary,
+  type PredictionSummary,
 } from './legend-model';
 
 function cluster(id: string, crop: string, farms: number, areaHa: number): ClusterSummary {
@@ -18,6 +20,7 @@ function cluster(id: string, crop: string, farms: number, areaHa: number): Clust
     areaHa,
     agreementShare: 0.6,
     meanConfidence: 0.55,
+    indices: {},
   };
 }
 
@@ -40,6 +43,81 @@ describe('groupClustersByCrop', () => {
 
   it('returns an empty list for no clusters', () => {
     expect(groupClustersByCrop([])).toEqual([]);
+  });
+});
+
+function prediction(
+  predicted: string,
+  cluster: string | null,
+  cropColor: string | null,
+  clusterCrop: string | null = null,
+): PredictionSummary {
+  return {
+    field_id: 'f1',
+    predicted,
+    confidence: 0.9,
+    cluster,
+    clusterCrop,
+    color: '#cluster-color',
+    cropColor,
+    top: [],
+  };
+}
+
+// Group order is first-appearance in `predictions` (not farms-descending):
+// the backend order is preserved, keeping the legend stable for a given result.
+describe('groupPredictionsByCrop', () => {
+  it("groups by each farm's OWN predicted crop, ignoring clusterCrop, with cluster breakdowns", () => {
+    const groups = groupPredictionsByCrop([
+      prediction('Wheat', 'A', '#111111', 'Wheat'),
+      // Own crop is Gram even though its cluster's crop is Wheat: must not
+      // be grouped under Wheat (that is the batch-dependent behaviour).
+      prediction('Gram', 'A', '#222222', 'Wheat'),
+      prediction('Wheat', 'A', '#111111', 'Wheat'),
+      prediction('Wheat', 'B', '#111111', 'Wheat'),
+      prediction('Gram', 'B', '#222222', 'Wheat'),
+      prediction('Sorghum', null, null, 'Sorghum'),
+    ]);
+
+    expect(groups.map((g) => g.crop)).toEqual(['Wheat', 'Gram', 'Sorghum']);
+    expect(groups.map((g) => g.farms)).toEqual([3, 2, 1]);
+    expect(groups[0]?.clusters).toEqual([
+      { id: 'A', farms: 2 },
+      { id: 'B', farms: 1 },
+    ]);
+    expect(groups[1]?.clusters).toEqual([
+      { id: 'A', farms: 1 },
+      { id: 'B', farms: 1 },
+    ]);
+    // A farm with no cluster counts towards its crop but has no breakdown entry.
+    expect(groups[2]?.clusters).toEqual([]);
+    expect(groups.map((g) => g.cropColor)).toEqual(['#111111', '#222222', null]);
+  });
+
+  it('keeps first-appearance order even when a later crop has more farms', () => {
+    const groups = groupPredictionsByCrop([
+      prediction('Wheat', 'A', '#111111'),
+      prediction('Gram', 'A', '#222222'),
+      prediction('Gram', 'A', '#222222'),
+      prediction('Gram', 'A', '#222222'),
+    ]);
+    expect(groups.map((g) => g.crop)).toEqual(['Wheat', 'Gram']);
+    expect(groups.map((g) => g.farms)).toEqual([1, 3]);
+  });
+
+  it("takes cropColor from the crop's first prediction (null/empty there means null)", () => {
+    const groups = groupPredictionsByCrop([
+      prediction('Wheat', 'A', '#aaaaaa'),
+      prediction('Wheat', 'A', '#bbbbbb'),
+      prediction('Gram', 'A', ''),
+      prediction('Gram', 'A', '#222222'),
+    ]);
+    expect(groups[0]?.cropColor).toBe('#aaaaaa');
+    expect(groups[1]?.cropColor).toBeNull();
+  });
+
+  it('returns an empty list for no predictions', () => {
+    expect(groupPredictionsByCrop([])).toEqual([]);
   });
 });
 

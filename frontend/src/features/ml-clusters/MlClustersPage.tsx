@@ -28,12 +28,12 @@ import {
   type MlClusterResult,
 } from '@/api';
 import { Button } from '@/components/ui';
+import { session } from '@/lib/session';
 import { ESRI_ATTRIBUTION, ESRI_IMAGERY_URL, ESRI_MAX_ZOOM } from '../map/basemap';
 import { downloadText } from '../results/download';
 import { escapeHtml } from '../results/report-html';
-import { buildClusterReport, clusterReportFilename } from './cluster-report';
 import {
-  groupClustersByCrop,
+  groupPredictionsByCrop,
   isAllSelected,
   strideSampleFeatures,
   toggleAllCrops,
@@ -55,12 +55,20 @@ const DARK_OUTLINE = '#111827';
 const DEFAULT_CENTER: [number, number] = [72.78, 22.28];
 const DEFAULT_ZOOM = 11;
 
-const COLOUR_EXPRESSION: ExpressionSpecification = ['coalesce', ['get', 'color'], FALLBACK_COLOR];
+// Each farm is filled by its OWN crop colour (`cropColor`), falling back to the
+// cluster colour (`color`) for older payloads, then to a neutral grey. The own-crop
+// colour is deterministic per farm/crop; the cluster colour is batch-dependent.
+const COLOUR_EXPRESSION: ExpressionSpecification = [
+  'coalesce',
+  ['get', 'cropColor'],
+  ['get', 'color'],
+  FALLBACK_COLOR,
+];
 
-/** Crop names of a result, in first-appearance order. */
+/** Own-crop names of a result (each farm's predicted crop), in first-appearance order. */
 function allCropsOf(result: MlClusterResult | null): readonly string[] {
   if (result === null) return [];
-  return [...new Set(result.clusters.map((cluster) => cluster.crop))];
+  return [...new Set(result.predictions.map((prediction) => prediction.predicted))];
 }
 
 /** Highlighted crops at full strength; every unchecked crop is dimmed to near-invisible. */
@@ -74,7 +82,7 @@ function selectionFillOpacity(
   if (allCrops.length === 0 || isAllSelected(selectedCrops, allCrops)) return 0.55;
   return [
     'case',
-    ['in', ['get', 'clusterCrop'], ['literal', [...selectedCrops]]],
+    ['in', ['get', 'crop'], ['literal', [...selectedCrops]]],
     0.9,
     0.07,
   ] as ExpressionSpecification;
@@ -90,7 +98,7 @@ function selectionLineWidth(
   if (allCrops.length === 0 || isAllSelected(selectedCrops, allCrops)) return 2.2;
   return [
     'case',
-    ['in', ['get', 'clusterCrop'], ['literal', [...selectedCrops]]],
+    ['in', ['get', 'crop'], ['literal', [...selectedCrops]]],
     3.2,
     1.4,
   ] as ExpressionSpecification;
@@ -244,12 +252,23 @@ function bboxOf(collection: FarmCollection): Bbox | null {
   return bbox;
 }
 
+type InputMode = 'farms' | 'aoi';
+
+export interface MlClustersPageProps {
+  /** Pins the page to one input mode and hides the mode toggle. Undefined keeps the toggle. */
+  readonly lockedMode?: InputMode;
+}
+
 /**
  * Standalone multi-farm crop identification: load the bundled Dhandhuka farms
  * (or upload a GeoJSON of farms), run the cluster identification, and see each
- * farm coloured by its predicted crop cluster, with the cluster legend.
+ * farm coloured by its OWN predicted crop, with a legend grouped by own crop:
+ * one row per crop (checkbox, crop colour and farm count), with no cluster
+ * membership shown in the legend.
+ * In AOI mode (lockedMode="aoi") a single big polygon is uploaded instead:
+ * field boundaries are delineated from satellite imagery, then identified.
  */
-export function MlClustersPage() {
+export function MlClustersPage({ lockedMode }: MlClustersPageProps = {}) {
   const fileInputId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -257,12 +276,18 @@ export function MlClustersPage() {
   const resultRef = useRef<MlClusterResult | null>(null);
   const selectionRef = useRef<ReadonlySet<string>>(new Set());
   const popupRef = useRef<Popup | null>(null);
+  const mapImageSeqRef = useRef(0);
 
   const [farms, setFarms] = useState<FarmCollection | null>(null);
   const [result, setResult] = useState<MlClusterResult | null>(null);
+  const [mapImage, setMapImage] = useState<string | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
   const [running, setRunning] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [mode, setMode] = useState<InputMode>(lockedMode ?? 'farms');
+  const isAoiMode = (lockedMode ?? mode) === 'aoi';
   const [farmLimit, setFarmLimit] = useState<string>('all');
+  const [targetFieldHa, setTargetFieldHa] = useState<string>('1');
   const [fullModel, setFullModel] = useState(false);
   const [selectedCrops, setSelectedCrops] = useState<ReadonlySet<string>>(new Set());
   const [status, setStatus] = useState<string | null>(null);
@@ -297,6 +322,44 @@ export function MlClustersPage() {
         { padding: 24, maxZoom: 18 },
       );
     }
+  }, []);
+
+  /** Drops any captured map image and invalidates a capture still pending. */
+  const clearMapImage = useCallback((): void => {
+    mapImageSeqRef.current += 1;
+    setMapImage(null);
+  }, []);
+
+  /**
+   * Captures the rendered map as a PNG data URL for the PDF report: waits
+   * for the map to go idle (with a 1500ms fallback), then reads the canvas.
+   * A capture superseded by a clear/new capture is discarded.
+   */
+  const captureMap = useCallback((): void => {
+    const map = mapRef.current;
+    if (map === null) return;
+    const seq = mapImageSeqRef.current + 1;
+    mapImageSeqRef.current = seq;
+    let settled = false;
+    let timer = 0;
+    const captureNow = (): void => {
+      if (settled || mapImageSeqRef.current !== seq || mapRef.current !== map) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        setMapImage(map.getCanvas().toDataURL('image/png'));
+      } catch {
+        setMapImage(null);
+      }
+    };
+    const onIdle = (): void => {
+      captureNow();
+    };
+    timer = window.setTimeout(() => {
+      map.off('idle', onIdle);
+      captureNow();
+    }, 1500);
+    map.once('idle', onIdle);
   }, []);
 
   const onFarmClick = useCallback((event: MapLayerMouseEvent): void => {
@@ -365,6 +428,9 @@ export function MlClustersPage() {
         },
         center: DEFAULT_CENTER,
         zoom: DEFAULT_ZOOM,
+        // Kept so the canvas can be captured as a PNG for the PDF report.
+        // (MapLibre v6 takes WebGL context attributes nested like this.)
+        canvasContextAttributes: { preserveDrawingBuffer: true },
         attributionControl: { compact: true },
         dragRotate: false,
         maxPitch: 0,
@@ -465,6 +531,11 @@ export function MlClustersPage() {
     }
   }, [selectedCrops]);
 
+  // Capture after the coloured result (and any later highlight change) renders.
+  useEffect(() => {
+    if (result !== null) captureMap();
+  }, [captureMap, result, selectedCrops]);
+
   const loadSampleFarms = async (): Promise<void> => {
     setError(null);
     setStatus(null);
@@ -477,6 +548,7 @@ export function MlClustersPage() {
       setSelectedCrops(new Set());
       setFarms(collection);
       setResult(null);
+      clearMapImage();
       setStatus(
         `Loaded ${String(collection.features.length)} farms. Run identification to colour them by crop.`,
       );
@@ -514,8 +586,11 @@ export function MlClustersPage() {
     setSelectedCrops(new Set());
     setFarms(validation.data);
     setResult(null);
+    clearMapImage();
     setStatus(
-      `Loaded ${String(validation.data.features.length)} farms from ${file.name}. Run identification to colour them by crop.`,
+      isAoiMode
+        ? `Loaded AOI polygon from ${file.name}. Delineate field boundaries and identify crops to colour them.`
+        : `Loaded ${String(validation.data.features.length)} farms from ${file.name}. Run identification to colour them by crop.`,
     );
   };
 
@@ -530,15 +605,24 @@ export function MlClustersPage() {
     if (loaded === null) return;
     const limit = farmLimit === 'all' ? null : Number(farmLimit);
     // Stride-sample evenly across all farms so previews cover the whole area.
-    const toIdentify = strideSampleFeatures(loaded, limit);
+    // AOI mode sends the whole polygon as-is: boundaries are delineated server-side.
+    const toIdentify = isAoiMode ? loaded : strideSampleFeatures(loaded, limit);
+    clearMapImage();
     setError(null);
     setStatus(
-      `Extracting satellite signatures for ${String(toIdentify.features.length)} farms ` +
-        `from Earth Engine (Sep 2025 – Apr 2026)… large areas can take a few minutes.`,
+      isAoiMode
+        ? 'Delineating farm boundaries from satellite imagery, then identifying crops… large areas can take several minutes.'
+        : `Extracting satellite signatures for ${String(toIdentify.features.length)} farms ` +
+            `from Earth Engine (Sep 2025 – Apr 2026)… large areas can take a few minutes.`,
     );
     setRunning(true);
     try {
-      const identified = await endpoints.mlCluster(toIdentify, { includePixels: fullModel });
+      const identified = isAoiMode
+        ? await endpoints.mlDelineate(toIdentify, {
+            targetFieldHa: Number(targetFieldHa),
+            includePixels: fullModel,
+          })
+        : await endpoints.mlCluster(toIdentify, { includePixels: fullModel });
       resultRef.current = identified;
       const allCrops = new Set(allCropsOf(identified));
       selectionRef.current = allCrops;
@@ -573,27 +657,51 @@ export function MlClustersPage() {
     }
   };
 
-  const downloadReport = (): void => {
-    if (result === null) return;
+  const downloadPdfReport = async (): Promise<void> => {
+    if (result === null || downloadingPdf) return;
+    setDownloadingPdf(true);
     try {
-      const generatedAt = new Date();
-      downloadText(
-        buildClusterReport({ result, generatedAt }),
-        clusterReportFilename(generatedAt),
-        'text/html',
-      );
+      const token = session.getToken();
+      const response = await fetch('/api/v1/ml/report-pdf', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          result,
+          mapImage,
+          geojson: result.geojson,
+          includeHeatmaps: true,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(`PDF report request failed (${String(response.status)})`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = 'farmland-ml-report.pdf';
+        anchor.click();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
       setError(null);
-      setStatus('One-page report downloaded.');
+      setStatus('PDF report downloaded (with index heatmaps).');
     } catch {
-      setError('The one-page report could not be downloaded. Please try again.');
+      setError('The PDF report could not be downloaded. Please try again.');
+    } finally {
+      setDownloadingPdf(false);
     }
   };
 
-  const cropGroups = useMemo(
-    () => (result === null ? [] : groupClustersByCrop(result.clusters)),
+  const ownCropGroups = useMemo(
+    () => (result === null ? [] : groupPredictionsByCrop(result.predictions)),
     [result],
   );
-  const allCrops = useMemo(() => cropGroups.map((group) => group.crop), [cropGroups]);
+  const allCrops = useMemo(() => ownCropGroups.map((group) => group.crop), [ownCropGroups]);
   const allSelected = isAllSelected(selectedCrops, allCrops);
   const someSelected = allCrops.some((crop) => selectedCrops.has(crop));
 
@@ -605,55 +713,113 @@ export function MlClustersPage() {
         className="ml-fade-up border-emerald-500/25 bg-surface/80 flex w-full shrink-0 flex-col gap-4 border-b p-4 backdrop-blur sm:p-5 lg:h-full lg:w-[360px] lg:overflow-y-auto lg:border-r lg:border-b-0"
       >
         <header className="flex flex-col items-start gap-2 rounded-2xl bg-gradient-to-r from-emerald-700 via-green-600 to-teal-500 px-4 py-4 text-white shadow-sm">
-          <h1 className="text-2xl font-bold">Crop identification — farm clusters</h1>
+          <h1 className="text-2xl font-bold">
+            {isAoiMode
+              ? 'Delineate fields — crop identification'
+              : 'Crop identification — farm clusters'}
+          </h1>
           <p className="inline-flex items-center rounded-full bg-white/20 px-3 py-1 text-sm font-medium">
             Latest complete Rabi · 1 Sep 2025 – 30 Apr 2026
           </p>
         </header>
 
         <div className="flex flex-col gap-3">
-          <Button
-            variant="secondary"
-            size="md"
-            className="w-full"
-            loading={loadingSample}
-            disabled={running}
-            onClick={() => {
-              void loadSampleFarms();
-            }}
-          >
-            {loadingSample ? 'Loading farms…' : 'Load Dhandhuka farms (451)'}
-          </Button>
+          {lockedMode === undefined ? (
+            <fieldset className="flex flex-col gap-1.5">
+              <legend className="text-fg text-sm font-medium">Input type</legend>
+              <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+                <input
+                  type="radio"
+                  name="ml-input-mode"
+                  value="farms"
+                  checked={mode === 'farms'}
+                  disabled={running}
+                  onChange={() => {
+                    setMode('farms');
+                  }}
+                  className="accent-emerald-600 size-[18px] shrink-0"
+                />
+                Farms GeoJSON
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+                <input
+                  type="radio"
+                  name="ml-input-mode"
+                  value="aoi"
+                  checked={mode === 'aoi'}
+                  disabled={running}
+                  onChange={() => {
+                    setMode('aoi');
+                  }}
+                  className="accent-emerald-600 size-[18px] shrink-0"
+                />
+                AOI polygon
+              </label>
+            </fieldset>
+          ) : null}
+          {!isAoiMode ? (
+            <Button
+              variant="secondary"
+              size="md"
+              className="w-full"
+              loading={loadingSample}
+              disabled={running}
+              onClick={() => {
+                void loadSampleFarms();
+              }}
+            >
+              {loadingSample ? 'Loading farms…' : 'Load Dhandhuka farms (451)'}
+            </Button>
+          ) : null}
           <label
             htmlFor={fileInputId}
             className="has-[:focus-visible]:outline-ring inline-flex min-h-9 w-full cursor-pointer items-center justify-center rounded-control border border-border-strong bg-surface px-3 text-sm font-medium text-fg hover:bg-surface-muted has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2"
           >
-            Upload farms GeoJSON
+            {isAoiMode ? 'Upload AOI polygon GeoJSON' : 'Upload farms GeoJSON'}
             <input
               id={fileInputId}
               type="file"
               accept=".geojson,.json"
-              aria-label="Upload farms GeoJSON"
+              aria-label={isAoiMode ? 'Upload AOI polygon GeoJSON' : 'Upload farms GeoJSON'}
               className="sr-only"
               onChange={onFileChange}
             />
           </label>
-          <label className="text-fg flex flex-col gap-1.5 text-sm font-medium">
-            Farms to check
-            <select
-              aria-label="Farms to check"
-              value={farmLimit}
-              disabled={running}
-              onChange={(event) => {
-                setFarmLimit(event.target.value);
-              }}
-              className="border-border-strong bg-surface text-fg min-h-9 w-full rounded-control border px-2 text-sm"
-            >
-              <option value="50">50 evenly sampled — quick preview</option>
-              <option value="100">100 evenly sampled</option>
-              <option value="all">All farms</option>
-            </select>
-          </label>
+          {isAoiMode ? (
+            <label className="text-fg flex flex-col gap-1.5 text-sm font-medium">
+              Typical field size
+              <select
+                aria-label="Typical field size"
+                value={targetFieldHa}
+                disabled={running}
+                onChange={(event) => {
+                  setTargetFieldHa(event.target.value);
+                }}
+                className="border-border-strong bg-surface text-fg min-h-9 w-full rounded-control border px-2 text-sm"
+              >
+                <option value="0.5">0.5 ha</option>
+                <option value="1">1 ha</option>
+                <option value="2">2 ha</option>
+              </select>
+            </label>
+          ) : (
+            <label className="text-fg flex flex-col gap-1.5 text-sm font-medium">
+              Farms to check
+              <select
+                aria-label="Farms to check"
+                value={farmLimit}
+                disabled={running}
+                onChange={(event) => {
+                  setFarmLimit(event.target.value);
+                }}
+                className="border-border-strong bg-surface text-fg min-h-9 w-full rounded-control border px-2 text-sm"
+              >
+                <option value="50">50 evenly sampled — quick preview</option>
+                <option value="100">100 evenly sampled</option>
+                <option value="all">All farms</option>
+              </select>
+            </label>
+          )}
           <label className="flex cursor-pointer items-start gap-2 text-sm font-medium">
             <input
               type="checkbox"
@@ -682,13 +848,24 @@ export function MlClustersPage() {
               void runIdentification();
             }}
           >
-            {running ? 'Identifying crops… (this can take a few minutes)' : 'Run identification'}
+            {running
+              ? 'Identifying crops… (this can take a few minutes)'
+              : isAoiMode
+                ? 'Delineate + identify crops'
+                : 'Run identification'}
           </Button>
-          <p className="text-fg-muted text-sm">
-            Tip: for a quick check choose “50 evenly sampled” — previews sample evenly across all
-            farms, so they cover the whole area. Running all 451 farms takes about 2 minutes (the
-            server caches the result, so a second run is instant).
-          </p>
+          {isAoiMode ? (
+            <p className="text-fg-muted text-sm">
+              One big polygon up to 2,000 ha. Boundaries are detected from satellite imagery — check
+              highlighted borders on the map.
+            </p>
+          ) : (
+            <p className="text-fg-muted text-sm">
+              Tip: for a quick check choose “50 evenly sampled” — previews sample evenly across all
+              farms, so they cover the whole area. Running all 451 farms takes about 2 minutes (the
+              server caches the result, so a second run is instant).
+            </p>
+          )}
           <Button
             variant="secondary"
             size="md"
@@ -703,9 +880,14 @@ export function MlClustersPage() {
             size="md"
             className="w-full"
             disabled={result === null}
-            onClick={downloadReport}
+            loading={downloadingPdf}
+            onClick={() => {
+              void downloadPdfReport();
+            }}
           >
-            Download one-page report
+            {downloadingPdf
+              ? 'Preparing PDF report… (heatmaps can take a few minutes)'
+              : 'Download PDF report (with heatmaps)'}
           </Button>
         </div>
 
@@ -739,7 +921,7 @@ export function MlClustersPage() {
               className="ml-fade-up inline-flex items-center rounded-full bg-gradient-to-r from-lime-600 to-green-500 px-3 py-1 text-sm font-medium text-white shadow-sm"
               style={{ animationDelay: '120ms' }}
             >
-              {`${String(cropGroups.length)} crops identified`}
+              {`${String(ownCropGroups.length)} crops identified`}
             </span>
           </div>
         ) : null}
@@ -765,18 +947,20 @@ export function MlClustersPage() {
           </label>
           {result === null ? (
             <p className="text-sm text-fg-muted">
-              Load farms and run identification to colour each farm by its crop cluster.
+              {isAoiMode
+                ? 'Upload an AOI polygon and delineate + identify crops to colour each field by its predicted crop.'
+                : 'Load farms and run identification to colour each farm by its predicted crop.'}
             </p>
           ) : (
             <>
               <ul className="flex flex-col gap-3">
-                {cropGroups.map((group, groupIndex) => (
+                {ownCropGroups.map((group, groupIndex) => (
                   <li
                     key={group.crop}
                     className="ml-fade-up"
                     style={{ animationDelay: `${String(groupIndex * 60)}ms` }}
                   >
-                    <label className="flex cursor-pointer items-start gap-2">
+                    <label className="flex cursor-pointer items-center gap-2">
                       <input
                         type="checkbox"
                         checked={selectedCrops.has(group.crop)}
@@ -786,43 +970,23 @@ export function MlClustersPage() {
                           setSelectedCrops(next);
                         }}
                         aria-label={`Highlight ${group.crop} farms`}
-                        className="accent-emerald-600 mt-0.5 size-[18px] shrink-0"
+                        className="accent-emerald-600 size-[18px] shrink-0"
                       />
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="text-sm font-bold">{group.crop}</span>
-                        <span className="text-fg-muted text-xs">
-                          {`${String(group.farms)} farms · ${group.areaHa.toFixed(1)} ha · ${String(group.clusters.length)} cluster${group.clusters.length === 1 ? '' : 's'}`}
-                        </span>
+                      <span className="min-w-0 flex-1 text-sm">
+                        <span className="font-bold">{group.crop}</span>
+                        <span className="text-fg-muted">{` — ${String(group.farms)} farms`}</span>
                       </span>
-                      <span className="flex shrink-0 -space-x-1" aria-hidden="true">
-                        {group.clusters.map((c) => (
-                          <span
-                            key={c.id}
-                            className="ring-surface inline-block size-3.5 rounded-full ring-2"
-                            style={{
-                              backgroundColor: c.color === '' ? FALLBACK_COLOR : c.color,
-                            }}
-                          />
-                        ))}
-                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="ring-surface inline-block size-3.5 shrink-0 rounded-full ring-2"
+                        style={{
+                          backgroundColor:
+                            group.cropColor === null || group.cropColor === ''
+                              ? FALLBACK_COLOR
+                              : group.cropColor,
+                        }}
+                      />
                     </label>
-                    <ul className="mt-1 flex flex-col gap-1 pl-7">
-                      {group.clusters.map((c) => (
-                        <li key={c.id} className="flex items-center gap-2 text-sm">
-                          <span
-                            aria-hidden="true"
-                            className="inline-block size-3.5 shrink-0 rounded"
-                            style={{
-                              backgroundColor: c.color === '' ? FALLBACK_COLOR : c.color,
-                            }}
-                          />
-                          <span className="flex-1">{`Cluster ${c.id}`}</span>
-                          <span className="text-fg-muted text-xs">
-                            {`${String(c.farms)} farms · ${c.areaHa.toFixed(1)} ha · ${pct(c.agreementShare)} agree`}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
                   </li>
                 ))}
               </ul>

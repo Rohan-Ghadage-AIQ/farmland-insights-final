@@ -208,6 +208,14 @@ export function AppShell({
           >
             Crop clusters ↗
           </a>
+          <a
+            href="/ml-delineate"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="border-border bg-surface-muted text-fg hover:bg-border inline-flex items-center rounded-control border px-3 py-1.5 text-sm font-medium"
+          >
+            Delineate fields ↗
+          </a>
           {healthSlot}
           {userSlot}
           <ThemeToggle />

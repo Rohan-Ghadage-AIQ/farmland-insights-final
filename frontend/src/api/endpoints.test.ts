@@ -3,7 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { server } from '@/test/msw/server';
 import { session } from '@/lib/session';
 import { createApiClient, type ApiClient } from './client';
-import { ANALYZE_TIMEOUT_MS, AUTH_TIMEOUT_MS, createEndpoints } from './endpoints';
+import {
+  ANALYZE_TIMEOUT_MS,
+  AUTH_TIMEOUT_MS,
+  createEndpoints,
+  ML_CLUSTER_TIMEOUT_MS,
+} from './endpoints';
 import { isApiError } from './errors';
 import { endpoints } from './instance';
 import type { AnalysisRequest } from './schemas';
@@ -237,6 +242,114 @@ describe('createEndpoints', () => {
       }),
     );
     expect(ANALYZE_TIMEOUT_MS).toBeGreaterThan(60_000);
+  });
+
+  it('mlDelineate: POSTs the AOI geojson with defaults to /api/v1/ml/delineate-identify', async () => {
+    const geojson = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {},
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [0, 0],
+                [1, 0],
+                [1, 1],
+                [0, 1],
+                [0, 0],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+    const clusterBody = {
+      clusters: [
+        {
+          id: 'A',
+          crop: 'wheat',
+          color: '#00ff00',
+          farms: 1,
+          areaHa: 2,
+          agreementShare: 1,
+          meanConfidence: 0.9,
+        },
+      ],
+      predictions: [
+        {
+          field_id: 'f1',
+          predicted: 'wheat',
+          confidence: 0.9,
+          cluster: 'A',
+          clusterCrop: 'wheat',
+          color: '#00ff00',
+          cropColor: '#00aa00',
+          top: [],
+        },
+      ],
+      geojson: { type: 'FeatureCollection', features: [] },
+    };
+    let received: unknown;
+    let auth: string | null = null;
+    server.use(
+      http.post('*/api/v1/ml/delineate-identify', async ({ request }) => {
+        received = await request.json();
+        auth = request.headers.get('authorization');
+        return HttpResponse.json(clusterBody);
+      }),
+    );
+    const api = createEndpoints(createApiClient({ getToken: () => 'tok-abc' }));
+
+    const result = await api.mlDelineate(geojson, { targetFieldHa: 2, includePixels: true });
+
+    expect(received).toEqual({
+      geojson,
+      seasonStart: '2025-09-01',
+      seasonEnd: '2026-04-30',
+      includePixels: true,
+      targetFieldHa: 2,
+      topK: 3,
+    });
+    expect(auth).toBe('Bearer tok-abc');
+    expect(result.clusters).toHaveLength(1);
+    expect(result.predictions[0]?.field_id).toBe('f1');
+    // Own-crop colour survives parsing alongside (distinct from) the cluster colour.
+    expect(result.predictions[0]?.cropColor).toBe('#00aa00');
+    expect(result.predictions[0]?.color).toBe('#00ff00');
+  });
+
+  it('mlDelineate: uses ML_CLUSTER_TIMEOUT_MS, forwards the caller signal and defaults targetFieldHa to 1', async () => {
+    const request = vi.fn().mockResolvedValue({
+      clusters: [],
+      predictions: [],
+      geojson: { type: 'FeatureCollection', features: [] },
+    });
+    const client: ApiClient = { request };
+    const controller = new AbortController();
+    const geojson = { type: 'FeatureCollection', features: [] };
+
+    await createEndpoints(client).mlDelineate(geojson, undefined, controller.signal);
+
+    expect(ML_CLUSTER_TIMEOUT_MS).toBe(900_000);
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/v1/ml/delineate-identify',
+        timeoutMs: ML_CLUSTER_TIMEOUT_MS,
+        signal: controller.signal,
+        body: {
+          geojson,
+          seasonStart: '2025-09-01',
+          seasonEnd: '2026-04-30',
+          includePixels: false,
+          targetFieldHa: 1,
+          topK: 3,
+        },
+      }),
+    );
   });
 
   it('analyze: a 400 DomainError surfaces as kind "domain"', async () => {

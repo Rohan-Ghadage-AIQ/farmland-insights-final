@@ -87,6 +87,17 @@ export interface Endpoints {
     opts?: { seasonStart?: string; seasonEnd?: string; includePixels?: boolean },
     signal?: AbortSignal,
   ): Promise<MlClusterResult>;
+  /** Delineate field boundaries inside an AOI polygon, then identify each field's crop. */
+  mlDelineate(
+    geojson: unknown,
+    opts?: {
+      seasonStart?: string;
+      seasonEnd?: string;
+      includePixels?: boolean;
+      targetFieldHa?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<MlClusterResult>;
   /** The bundled sample farms (Dhandhuka, 451 polygons) to identify and cluster. */
   mlSampleFarms(signal?: AbortSignal): Promise<FarmCollection>;
 }
@@ -218,6 +229,22 @@ export function createEndpoints(client: ApiClient): Endpoints {
           seasonStart: opts?.seasonStart ?? '2025-09-01',
           seasonEnd: opts?.seasonEnd ?? '2026-04-30',
           includePixels: opts?.includePixels ?? false,
+          topK: 3,
+        },
+        schema: mlClusterResultSchema,
+        timeoutMs: ML_CLUSTER_TIMEOUT_MS,
+        ...withSignal(signal),
+      }),
+    mlDelineate: (geojson, opts, signal) =>
+      client.request({
+        method: 'POST',
+        path: '/api/v1/ml/delineate-identify',
+        body: {
+          geojson,
+          seasonStart: opts?.seasonStart ?? '2025-09-01',
+          seasonEnd: opts?.seasonEnd ?? '2026-04-30',
+          includePixels: opts?.includePixels ?? false,
+          targetFieldHa: opts?.targetFieldHa ?? 1,
           topK: 3,
         },
         schema: mlClusterResultSchema,

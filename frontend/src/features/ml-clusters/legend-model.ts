@@ -1,12 +1,15 @@
 /**
  * Pure legend logic for the crop-cluster page: grouping clusters by their identified
- * crop, the checkbox rules for which crops are highlighted on the map, and evenly
- * spaced (stride) sampling of farms for previews.
+ * crop, grouping predictions by each farm's OWN predicted crop, the checkbox rules
+ * for which crops are highlighted on the map, and evenly spaced (stride) sampling
+ * of farms for previews.
  */
 
 import type { FarmCollection, MlClusterResult } from '@/api';
 
 export type ClusterSummary = MlClusterResult['clusters'][number];
+
+export type PredictionSummary = MlClusterResult['predictions'][number];
 
 export interface CropGroup {
   readonly crop: string;
@@ -37,6 +40,71 @@ export function groupClustersByCrop(clusters: readonly ClusterSummary[]): readon
     clusters: group.clusters,
     farms: group.farms,
     areaHa: group.areaHa,
+  }));
+}
+
+export interface PredictionCropCluster {
+  readonly id: string;
+  readonly farms: number;
+}
+
+export interface PredictionCropGroup {
+  readonly crop: string;
+  readonly farms: number;
+  /**
+   * Colour for this crop: the first prediction's `cropColor` for the crop
+   * (in predictions order), or null when that prediction has none.
+   */
+  readonly cropColor: string | null;
+  readonly clusters: readonly PredictionCropCluster[];
+}
+
+/**
+ * Predictions grouped by each farm's OWN predicted crop (`predicted`), NOT by
+ * the cluster's majority crop (`clusterCrop`): a farm's own crop is stable
+ * across runs, while its cluster (and the cluster's crop/colour) can change
+ * with the batch. Groups are in first-appearance order of the crop in
+ * `predictions`; the per-crop cluster breakdown (which clusters contain farms
+ * of this crop, and how many) is likewise in first-appearance order.
+ * Predictions with no cluster (null/empty) count towards the crop total but
+ * add no cluster-breakdown entry. The input is not mutated.
+ */
+export function groupPredictionsByCrop(
+  predictions: readonly PredictionSummary[],
+): readonly PredictionCropGroup[] {
+  const groups = new Map<
+    string,
+    {
+      farms: number;
+      cropColor: string | null;
+      clusters: Map<string, number>;
+    }
+  >();
+  for (const prediction of predictions) {
+    const crop = prediction.predicted;
+    let group = groups.get(crop);
+    if (group === undefined) {
+      group = {
+        farms: 0,
+        cropColor:
+          typeof prediction.cropColor === 'string' && prediction.cropColor !== ''
+            ? prediction.cropColor
+            : null,
+        clusters: new Map<string, number>(),
+      };
+      groups.set(crop, group);
+    }
+    group.farms += 1;
+    const clusterId = prediction.cluster;
+    if (typeof clusterId === 'string' && clusterId !== '') {
+      group.clusters.set(clusterId, (group.clusters.get(clusterId) ?? 0) + 1);
+    }
+  }
+  return [...groups.entries()].map(([crop, group]) => ({
+    crop,
+    farms: group.farms,
+    cropColor: group.cropColor,
+    clusters: [...group.clusters.entries()].map(([id, farms]) => ({ id, farms })),
   }));
 }
 

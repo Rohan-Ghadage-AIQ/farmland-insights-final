@@ -46,7 +46,15 @@ export function createAppRoutes({
           path: '/ml-clusters',
           element: (
             <RouteGuard>
-              <MlClustersPage />
+              <MlClustersPage key="farms" lockedMode="farms" />
+            </RouteGuard>
+          ),
+        },
+        {
+          path: '/ml-delineate',
+          element: (
+            <RouteGuard>
+              <MlClustersPage key="aoi" lockedMode="aoi" />
             </RouteGuard>
           ),
         },

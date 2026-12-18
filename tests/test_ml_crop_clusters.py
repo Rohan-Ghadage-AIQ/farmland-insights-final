@@ -270,6 +270,116 @@ def test_cluster_signatures_merges_same_crop_subclusters() -> None:
     assert infos[0]["agreementShare"] == pytest.approx(1.0)
 
 
+def test_cluster_signatures_absorbs_tiny_outlier_cluster() -> None:
+    # 10 + 10 farms in two big signature groups (0 and 10) + 1 far outlier
+    # (100). n=21 < 30, so the initial KMeans(k=3) isolates the outlier as a
+    # 1-farm Onion cluster pre-absorption. Tiny threshold is
+    # max(3, ceil(0.01 * 21)) = 3, so 1 < 3: the outlier cluster must be
+    # absorbed into the nearest centroid (Gram at 10, not Wheat at 0),
+    # leaving exactly 2 clusters with every farm assigned exactly once.
+    classes = ["Wheat", "Gram", "Onion"]
+    rng = np.random.default_rng(42)
+    centers = [np.repeat(v, 4) for v in (0.0, 10.0, 100.0)]
+    counts = [10, 10, 1]
+    sig = np.vstack([
+        center + rng.normal(0.0, 0.05, size=(count, center.size))
+        for center, count in zip(centers, counts)
+    ])
+    probs = np.full((21, 3), 0.05)
+    for crop_idx, count in enumerate(counts):
+        start = sum(counts[:crop_idx])
+        probs[start:start + count, crop_idx] = 0.9
+    probs = probs / probs.sum(axis=1, keepdims=True)
+
+    labels, infos = service._cluster_signatures(
+        sig, probs, classes, areas=np.ones(len(sig)))
+
+    assert len(infos) == 2
+    by_crop = {info["crop"]: info for info in infos}
+    assert set(by_crop) == {"Wheat", "Gram"}
+    # Outlier farm (row 20) joined the nearest (Gram) cluster; that cluster
+    # is now the largest, and its stats were recomputed over all 11 members.
+    assert by_crop["Gram"]["farms"] == 11
+    assert set(by_crop["Gram"]["members"]) == set(range(10, 21))
+    assert by_crop["Gram"]["agreementShare"] == pytest.approx(10 / 11, abs=0.001)
+    assert by_crop["Gram"]["meanConfidence"] == pytest.approx(0.9, abs=0.01)
+    assert by_crop["Gram"]["areaHa"] == pytest.approx(11.0)
+    assert by_crop["Wheat"]["farms"] == 10
+    assert [info["farms"] for info in infos] == [11, 10]
+    assert sorted(m for info in infos for m in info["members"]) == list(range(21))
+    assert int(labels[20]) == by_crop["Gram"]["label_index"]
+    for info in infos:
+        assert int(labels[info["members"][0]]) == info["label_index"]
+
+
+def test_cluster_signatures_tiny_absorption_recomputes_crop() -> None:
+    # Same geometry as above, but the Gram farms are weak (Gram 0.34 barely
+    # above Onion 0.33) and the outlier is strongly Onion (0.9). After
+    # absorption the merged cluster is re-named by mean probability over
+    # all members: Onion (10*0.33 + 0.9)/11 = 0.382 > Gram 3.4/11 = 0.309,
+    # so the cluster that was Gram flips to Onion (name may change).
+    classes = ["Wheat", "Gram", "Onion"]
+    rng = np.random.default_rng(42)
+    centers = [np.repeat(v, 4) for v in (0.0, 10.0, 100.0)]
+    counts = [10, 10, 1]
+    sig = np.vstack([
+        center + rng.normal(0.0, 0.05, size=(count, center.size))
+        for center, count in zip(centers, counts)
+    ])
+    probs = np.zeros((21, 3))
+    probs[0:10] = [0.9, 0.05, 0.05]      # Wheat
+    probs[10:20] = [0.33, 0.34, 0.33]    # weak Gram
+    probs[20] = [0.05, 0.05, 0.9]        # strong Onion outlier
+    probs = probs / probs.sum(axis=1, keepdims=True)
+
+    labels, infos = service._cluster_signatures(
+        sig, probs, classes, areas=np.ones(len(sig)))
+
+    assert len(infos) == 2
+    by_crop = {info["crop"]: info for info in infos}
+    assert set(by_crop) == {"Wheat", "Onion"}
+    assert by_crop["Onion"]["farms"] == 11
+    assert set(by_crop["Onion"]["members"]) == set(range(10, 21))
+    # Only the outlier farm is itself predicted Onion; meanConfidence is
+    # over majority (Onion-predicted) members only, i.e. the outlier's 0.9.
+    assert by_crop["Onion"]["agreementShare"] == pytest.approx(1 / 11, abs=0.001)
+    assert by_crop["Onion"]["meanConfidence"] == pytest.approx(0.9, abs=0.01)
+    assert sorted(m for info in infos for m in info["members"]) == list(range(21))
+
+
+def test_per_cluster_indices_median_and_unavailable() -> None:
+    # Direct helper check: median across member farms of per-farm mean/peak,
+    # None for features with no columns at all.
+    wide = pd.DataFrame(
+        {
+            "NDVI_t00": [0.0, 2.0, 100.0],
+            "NDVI_t01": [2.0, 4.0, np.nan],
+            "VV_t00": [-12.0, -10.0, -20.0],
+        },
+        index=["F1", "F2", "F3"],
+    )
+    out = service._per_cluster_indices(wide, ["F1", "F2", "F3"], [{"members": [0, 1]}])
+
+    assert len(out) == 1
+    indices = out[0]
+    expected_keys = {
+        f"{feat}_{stat}"
+        for feat in ["NDVI", "EVI", "NDMI", "NDRE", "SAVI", "GNDVI",
+                     "VV", "VH", "VH_VV", "RVI"]
+        for stat in ("mean", "peak")
+    }
+    assert set(indices.keys()) == expected_keys
+    assert len(indices) == 20
+    # Farm means are 1.0 and 3.0 -> median 2.0; peaks 2.0 and 4.0 -> 3.0.
+    assert indices["NDVI_mean"] == pytest.approx(2.0)
+    assert indices["NDVI_peak"] == pytest.approx(3.0)
+    assert indices["VV_mean"] == pytest.approx(-11.0)
+    assert indices["VV_peak"] == pytest.approx(-11.0)
+    assert indices["EVI_mean"] is None
+    assert indices["EVI_peak"] is None
+    assert all(v is None or np.isfinite(v) for v in indices.values())
+
+
 # ----------------------------------------------------------------- endpoints
 def test_cluster_geojson_endpoint(fake_bundle, monkeypatch: pytest.MonkeyPatch) -> None:
     _install_fake_gee(monkeypatch)
@@ -293,8 +403,10 @@ def test_cluster_geojson_endpoint(fake_bundle, monkeypatch: pytest.MonkeyPatch) 
 
     assert data["clusters"], "expected at least one cluster"
     for cluster in data["clusters"]:
+        # "indices" is the additive per-cluster spectral summary (20 keys).
         assert set(cluster.keys()) == {"id", "crop", "color", "farms",
-                                       "areaHa", "agreementShare", "meanConfidence"}
+                                       "areaHa", "agreementShare", "meanConfidence",
+                                       "indices"}
     assert sum(c["farms"] for c in data["clusters"]) == 6
     farm_counts = [c["farms"] for c in data["clusters"]]
     assert farm_counts == sorted(farm_counts, reverse=True)
@@ -306,10 +418,12 @@ def test_cluster_geojson_endpoint(fake_bundle, monkeypatch: pytest.MonkeyPatch) 
     assert preds["F4"]["predicted"] == "Gram"
     for pred in data["predictions"]:
         assert set(pred.keys()) == {"field_id", "predicted", "confidence",
-                                    "cluster", "clusterCrop", "color", "top"}
+                                    "cluster", "clusterCrop", "color", "cropColor", "top"}
         assert pred["cluster"] in cluster_by_id
         assert pred["clusterCrop"] == cluster_by_id[pred["cluster"]]["crop"]
         assert pred["color"] == cluster_by_id[pred["cluster"]]["color"]
+        # cropColor follows the farm's OWN predicted crop, not the cluster's.
+        assert pred["cropColor"] == service.CROP_COLORS[pred["predicted"]]
         assert pred["top"][0]["crop"] == pred["predicted"]
         assert 0 < pred["confidence"] <= 1
 
@@ -318,13 +432,107 @@ def test_cluster_geojson_endpoint(fake_bundle, monkeypatch: pytest.MonkeyPatch) 
     assert len(geojson["features"]) == 6
     for feat in geojson["features"]:
         props = feat["properties"]
-        for key in ("field_id", "cluster", "clusterCrop", "crop", "color", "confidence"):
+        for key in ("field_id", "cluster", "clusterCrop", "crop", "color", "cropColor", "confidence"):
             assert key in props, f"missing enriched property {key}"
         assert props["cluster"] in cluster_by_id
         assert props["crop"] == props["clusterCrop"] or props["cluster"] in cluster_by_id
+        assert props["cropColor"] == service.CROP_COLORS[props["crop"]]
     f1 = next(f for f in geojson["features"] if f["properties"]["field_id"] == "F1")
     assert f1["properties"]["crop"] == "Wheat"
+    assert f1["properties"]["cropColor"] == "#f2d13c"
     assert f1["properties"]["clusterCrop"] == f1["properties"]["crop"] or f1["properties"]["cluster"]
+
+
+def test_cluster_geojson_clusters_carry_indices(fake_bundle, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Per-cluster indices: 20 keys (<FEAT>_mean/<FEAT>_peak for the 10
+    # FEATURES_ALL channels), median across member farms of per-farm
+    # mean/peak over t00..t23. In the fake GEE table _long_for, F1-F3 have
+    # NDVI level 0.8 (0.8 + 0.05*sin(t/3)) and F4-F6 level 0.2; all farms in
+    # a group share the series, so the median equals that farm's summary.
+    _install_fake_gee(monkeypatch)
+    payload = {"geojson": _six_farms(), "seasonStart": "2025-09-01",
+               "seasonEnd": "2026-04-30", "includePixels": False, "topK": 3}
+    with TestClient(app) as client:
+        response = client.post("/api/v1/ml/cluster-geojson", headers=AUTH, json=payload)
+    assert response.status_code == 200, response.text
+    data = response.json()
+
+    expected_keys = {
+        f"{feat}_{stat}"
+        for feat in ["NDVI", "EVI", "NDMI", "NDRE", "SAVI", "GNDVI",
+                     "VV", "VH", "VH_VV", "RVI"]
+        for stat in ("mean", "peak")
+    }
+    assert data["clusters"]
+    assert sum(c["farms"] for c in data["clusters"]) == 6
+    for cluster in data["clusters"]:
+        assert set(cluster["indices"].keys()) == expected_keys
+        assert len(cluster["indices"]) == 20
+        assert all(v is None or np.isfinite(v) for v in cluster["indices"].values())
+        assert cluster["indices"]["VV_mean"] == pytest.approx(-12.0)
+        assert cluster["indices"]["VV_peak"] == pytest.approx(-12.0)
+        assert cluster["indices"]["VH_mean"] == pytest.approx(-18.0)
+        assert cluster["indices"]["VH_VV_mean"] == pytest.approx(0.5)
+        assert cluster["indices"]["RVI_peak"] == pytest.approx(0.5)
+
+    by_crop = {c["crop"]: c for c in data["clusters"]}
+    assert set(by_crop) == {"Wheat", "Gram"}
+    t = np.arange(24, dtype=float)
+    ndvi_sin = np.sin(t / 3)
+    wheat = by_crop["Wheat"]["indices"]
+    assert wheat["NDVI_mean"] == pytest.approx(0.8 + 0.05 * ndvi_sin.mean(), abs=0.002)
+    assert wheat["NDVI_peak"] == pytest.approx(0.8 + 0.05 * ndvi_sin.max(), abs=0.002)
+    gram = by_crop["Gram"]["indices"]
+    assert gram["NDVI_mean"] == pytest.approx(0.2 + 0.05 * ndvi_sin.mean(), abs=0.002)
+    assert gram["NDVI_peak"] == pytest.approx(0.2 + 0.05 * ndvi_sin.max(), abs=0.002)
+    # EVI in the fake table is level*0.8 + 0.02*sin(t/4) for every farm.
+    evi_sin = np.sin(t / 4)
+    assert wheat["EVI_mean"] == pytest.approx(0.64 + 0.02 * evi_sin.mean(), abs=0.002)
+    assert gram["EVI_peak"] == pytest.approx(0.16 + 0.02 * evi_sin.max(), abs=0.002)
+
+
+def test_crop_colors_mapping_stable_and_by_own_crop(fake_bundle, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The full deterministic mapping for the 10 trained classes + fallback.
+    assert service.CROP_COLORS == {
+        "Brinjal": "#9a7bd4", "Cotton": "#b8a888", "Gram": "#7ac74f",
+        "Maize": "#d9534f", "Onion": "#e08a3c", "Other": "#8a968d",
+        "Sorghum": "#7aa7d9", "Soybean": "#57b8a2", "Sugarcane": "#e58bb0",
+        "Wheat": "#f2d13c",
+    }
+    assert service._crop_color("Wheat") == "#f2d13c"
+    assert service._crop_color("NoSuchCrop") == service.CROP_COLOR_FALLBACK == "#8a968d"
+
+    _install_fake_gee(monkeypatch)
+    payload = {"geojson": _six_farms(), "seasonStart": "2025-09-01",
+               "seasonEnd": "2026-04-30", "includePixels": False, "topK": 3}
+    with TestClient(app) as client:
+        first = client.post("/api/v1/ml/cluster-geojson", headers=AUTH, json=payload).json()
+    # Bypass the result cache so the second run recomputes from scratch:
+    # cropColor must be identical across runs (unlike the cluster palette,
+    # which depends on cluster ordering).
+    service._cluster_cache.clear()
+    with TestClient(app) as client:
+        second = client.post("/api/v1/ml/cluster-geojson", headers=AUTH, json=payload).json()
+
+    def crop_color_by_field(data):
+        return {p["field_id"]: (p["predicted"], p["cropColor"]) for p in data["predictions"]}
+
+    assert crop_color_by_field(first) == crop_color_by_field(second)
+    # F1..F3 are Wheat, F4..F6 Gram in the fake GEE/bundle.
+    assert crop_color_by_field(first) == {
+        **{f"F{i}": ("Wheat", "#f2d13c") for i in (1, 2, 3)},
+        **{f"F{i}": ("Gram", "#7ac74f") for i in (4, 5, 6)},
+    }
+    # Features carry the same own-crop colour; cluster list colours are
+    # unchanged (still the cluster palette, no cropColor key added).
+    for feat in first["geojson"]["features"]:
+        props = feat["properties"]
+        assert props["cropColor"] == service.CROP_COLORS[props["crop"]]
+    for cluster in first["clusters"]:
+        assert set(cluster.keys()) == {"id", "crop", "color", "farms",
+                                       "areaHa", "agreementShare", "meanConfidence",
+                                       "indices"}
+        assert cluster["color"] in service.CLUSTER_PALETTE
 
 
 def test_cluster_geojson_bare_featurecollection(fake_bundle, monkeypatch: pytest.MonkeyPatch) -> None:
