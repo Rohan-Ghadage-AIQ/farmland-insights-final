@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import type { ForecastResponse } from '@/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ForecastResponse, MlClusterResult } from '@/api';
 import {
   farmClusterStats,
   gridIdOf,
@@ -22,6 +22,7 @@ import {
 import { CellDetailPanel } from './CellDetailPanel';
 import { ExportControls, type ReportSource } from './ExportControls';
 import { FarmSummaryPanel } from './FarmSummaryPanel';
+import { MlCropCard } from './MlCropCard';
 import { TableView } from './TableView';
 import { useCellSelection, type UseCellSelectionResult } from './use-cell-selection';
 import type { GridDirection } from './grid-navigation';
@@ -123,6 +124,43 @@ export function ResultsPanel({
   selection: externalSelection,
 }: ResultsPanelProps) {
   const [view, setView] = useState<'inspector' | 'table'>('inspector');
+  // The ML delineation result, lifted so the exports below can carry it into the reports.
+  // `MlCropCard` clears it (via `onResult(null)`) when the farm or period changes, and the
+  // panel resets it below when a NEW analysis (farm identity or request period) arrives —
+  // belt and braces, since that also covers the card being unmounted at the time (loading /
+  // error branches render no downloads). Both key on the same farm+period signature the
+  // card's auto-run uses, so the reset cannot fight it: it fires only when the signature
+  // actually changes, before the new auto-run completes.
+  const [mlResult, setMlResult] = useState<MlClusterResult | null>(null);
+  // The in-flight ML run promise (registered by the card via `onRunStart`), so a report
+  // download clicked while identification is still running can await that exact run and
+  // then build the report with its fresh result. Cleared with the signature reset below
+  // (and superseded runs resolve `null` in the card), so awaiting can never resurrect a
+  // stale field's result.
+  const mlRunRef = useRef<Promise<MlClusterResult | null> | null>(null);
+  const registerMlRun = useCallback((run: Promise<MlClusterResult | null>) => {
+    mlRunRef.current = run;
+  }, []);
+  const awaitMlResult = useCallback(async (): Promise<MlClusterResult | null> => {
+    const run = mlRunRef.current;
+    if (run === null) return null;
+    try {
+      return await run;
+    } catch {
+      return null;
+    }
+  }, []);
+  const reportFarm = report?.farm ?? null;
+  const reportPeriod = `${report?.request?.start_date ?? ''}..${report?.request?.end_date ?? ''}`;
+  const [previousReportFarm, setPreviousReportFarm] = useState(reportFarm);
+  const [previousReportPeriod, setPreviousReportPeriod] = useState(reportPeriod);
+  if (reportFarm !== previousReportFarm || reportPeriod !== previousReportPeriod) {
+    setPreviousReportFarm(reportFarm);
+    setPreviousReportPeriod(reportPeriod);
+    setMlResult(null);
+    // eslint-disable-next-line react-hooks/refs -- this render-phase reset must clear the old run BEFORE the card's effects register the new farm's run; an effect here would run after that registration and wipe it.
+    mlRunRef.current = null;
+  }
   // Always called (hooks cannot be conditional); only used when the caller did not supply one.
   const internalSelection = useCellSelection(cells);
   const selection = externalSelection ?? internalSelection;
@@ -200,14 +238,25 @@ export function ResultsPanel({
 
   const downloads =
     response === undefined ? null : (
-      <ExportControls
-        response={response}
-        cells={cells}
-        exportMapPng={exportMapPng}
-        report={report}
-        forecast={forecast}
-        paletteMode={paletteMode}
-      />
+      <>
+        <ExportControls
+          response={response}
+          cells={cells}
+          exportMapPng={exportMapPng}
+          report={report}
+          forecast={forecast}
+          mlResult={mlResult}
+          awaitMlResult={awaitMlResult}
+          paletteMode={paletteMode}
+        />
+        <MlCropCard
+          farm={report?.farm ?? null}
+          request={report?.request ?? null}
+          result={mlResult}
+          onResult={setMlResult}
+          onRunStart={registerMlRun}
+        />
+      </>
     );
 
   return (

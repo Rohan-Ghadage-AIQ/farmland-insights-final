@@ -6,6 +6,7 @@
  */
 
 import type { FarmCollection, MlClusterResult } from '@/api';
+import { withOtherLast } from '../results/ml-crops';
 
 export type ClusterSummary = MlClusterResult['clusters'][number];
 
@@ -18,7 +19,7 @@ export interface CropGroup {
   readonly areaHa: number;
 }
 
-/** Clusters grouped by identified crop, groups in first-appearance order. */
+/** Clusters grouped by identified crop, groups in first-appearance order ("Other" last). */
 export function groupClustersByCrop(clusters: readonly ClusterSummary[]): readonly CropGroup[] {
   const groups = new Map<string, { clusters: ClusterSummary[]; farms: number; areaHa: number }>();
   for (const cluster of clusters) {
@@ -35,12 +36,14 @@ export function groupClustersByCrop(clusters: readonly ClusterSummary[]): readon
       existing.areaHa += cluster.areaHa;
     }
   }
-  return [...groups.entries()].map(([crop, group]) => ({
-    crop,
-    clusters: group.clusters,
-    farms: group.farms,
-    areaHa: group.areaHa,
-  }));
+  return withOtherLast(
+    [...groups.entries()].map(([crop, group]) => ({
+      crop,
+      clusters: group.clusters,
+      farms: group.farms,
+      areaHa: group.areaHa,
+    })),
+  );
 }
 
 export interface PredictionCropCluster {
@@ -67,7 +70,8 @@ export interface PredictionCropGroup {
  * `predictions`; the per-crop cluster breakdown (which clusters contain farms
  * of this crop, and how many) is likewise in first-appearance order.
  * Predictions with no cluster (null/empty) count towards the crop total but
- * add no cluster-breakdown entry. The input is not mutated.
+ * add no cluster-breakdown entry. "Other" (the residual rare-crop bucket) is
+ * always listed last. The input is not mutated.
  */
 export function groupPredictionsByCrop(
   predictions: readonly PredictionSummary[],
@@ -100,12 +104,14 @@ export function groupPredictionsByCrop(
       group.clusters.set(clusterId, (group.clusters.get(clusterId) ?? 0) + 1);
     }
   }
-  return [...groups.entries()].map(([crop, group]) => ({
-    crop,
-    farms: group.farms,
-    cropColor: group.cropColor,
-    clusters: [...group.clusters.entries()].map(([id, farms]) => ({ id, farms })),
-  }));
+  return withOtherLast(
+    [...groups.entries()].map(([crop, group]) => ({
+      crop,
+      farms: group.farms,
+      cropColor: group.cropColor,
+      clusters: [...group.clusters.entries()].map(([id, farms]) => ({ id, farms })),
+    })),
+  );
 }
 
 /** Toggle one crop in the highlighted set, leaving other crops untouched. */

@@ -542,10 +542,10 @@ describe('buildFarmerReport', () => {
       grid_size: 50,
     };
     expect(farmerReportFilename(request, new Date())).toBe(
-      'farmland-farmer-report-2024-01-01_to_2024-02-15.html',
+      'farmland-farmer-report-2024-01-01_to_2024-02-15.pdf',
     );
     expect(farmerReportFilename(null, new Date('2024-02-16T09:30:00Z'))).toBe(
-      'farmland-farmer-report-2024-02-16.html',
+      'farmland-farmer-report-2024-02-16.pdf',
     );
   });
 });

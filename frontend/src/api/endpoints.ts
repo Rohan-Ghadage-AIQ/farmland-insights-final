@@ -8,6 +8,7 @@ import {
   historyBuildResponseSchema,
   historyInfoSchema,
   mlClusterResultSchema,
+  mlHeatmapsSchema,
   mlMetaSchema,
   mlPredictionResultSchema,
   mlReportSchema,
@@ -24,6 +25,7 @@ import {
   type HistoryInfo,
   type HistoryRequest,
   type MlClusterResult,
+  type MlHeatmapsResult,
   type MlMeta,
   type MlPredictionResult,
   type MlReport,
@@ -100,6 +102,12 @@ export interface Endpoints {
   ): Promise<MlClusterResult>;
   /** The bundled sample farms (Dhandhuka, 451 polygons) to identify and cluster. */
   mlSampleFarms(signal?: AbortSignal): Promise<FarmCollection>;
+  /** Season heatmap PNGs (per spectral index) for a farm GeoJSON, over the season window. */
+  mlHeatmaps(
+    geojson: unknown,
+    opts?: { seasonStart?: string; seasonEnd?: string },
+    signal?: AbortSignal,
+  ): Promise<MlHeatmapsResult>;
 }
 
 /** Spreads `signal` only when defined (exactOptionalPropertyTypes). */
@@ -256,6 +264,19 @@ export function createEndpoints(client: ApiClient): Endpoints {
         path: '/api/v1/ml/sample-farms',
         schema: farmCollectionSchema,
         timeoutMs: ML_TIMEOUT_MS,
+        ...withSignal(signal),
+      }),
+    mlHeatmaps: (geojson, opts, signal) =>
+      client.request({
+        method: 'POST',
+        path: '/api/v1/ml/heatmaps',
+        body: {
+          geojson,
+          ...(opts?.seasonStart ? { seasonStart: opts.seasonStart } : {}),
+          ...(opts?.seasonEnd ? { seasonEnd: opts.seasonEnd } : {}),
+        },
+        schema: mlHeatmapsSchema,
+        timeoutMs: ML_CLUSTER_TIMEOUT_MS,
         ...withSignal(signal),
       }),
   };

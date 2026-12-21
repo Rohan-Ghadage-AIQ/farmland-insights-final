@@ -26,13 +26,13 @@ export interface MlReportInput {
   readonly generatedAt: Date;
 }
 
-/** `farmland-ml-report-2024-01-01_to_2024-02-15.html`, or a dated name without a request. */
+/** `farmland-ml-report-2024-01-01_to_2024-02-15.pdf`, or a dated name without a request. */
 export function mlReportFilename(
   request: FarmAnalysisRequest | null | undefined,
   generatedAt: Date,
 ): string {
-  if (request) return `farmland-ml-report-${request.start_date}_to_${request.end_date}.html`;
-  return `farmland-ml-report-${generatedAt.toISOString().slice(0, 10)}.html`;
+  if (request) return `farmland-ml-report-${request.start_date}_to_${request.end_date}.pdf`;
+  return `farmland-ml-report-${generatedAt.toISOString().slice(0, 10)}.pdf`;
 }
 
 function pct(value: number): string {

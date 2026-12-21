@@ -1,4 +1,5 @@
 import { cropCategoryLabel, findCrop, parseCropCategoryKey, summarizeStage } from '@/domain';
+import { mlCropSummaries, mlFieldCount } from '../ml-crops';
 import { safeDate } from '../report-html';
 import {
   opticalUsable,
@@ -62,6 +63,21 @@ function sowingDateOf(sowing: string | null | undefined, end: string | undefined
   return sown !== null && last !== null && sown > last ? null : sown;
 }
 
+/**
+ * One line on the ML crop identification ("ML crop identification: 12 fields · crops:
+ * Sorghum (5), Gram (4)"), or null when the panel never ran it (no ML result, or no crop
+ * identified in it).
+ */
+function mlLineOf(ctx: FieldContext): string | null {
+  const ml = ctx.input.mlResult;
+  if (ml === undefined || ml === null) return null;
+  const crops = mlCropSummaries(ml);
+  if (crops.length === 0) return null;
+  const fields = mlFieldCount(ml);
+  const cropList = crops.map((crop) => `${crop.crop} (${String(crop.farms)})`).join(', ');
+  return `ML crop identification: ${String(fields)} fields · crops: ${cropList}`;
+}
+
 export function buildHeader(ctx: FieldContext): SummaryHeader {
   const request = ctx.input.request;
   const fromRequest = cropNames(request?.crop_category ?? '');
@@ -90,6 +106,7 @@ export function buildHeader(ctx: FieldContext): SummaryHeader {
     satelliteText: satellitePictureText(ctx),
     forecastDate: forecastDateOf(ctx),
     stageText: stageTextOf(ctx),
+    mlLine: mlLineOf(ctx),
     generatedAt: ctx.input.generatedAt.toISOString(),
   };
 }

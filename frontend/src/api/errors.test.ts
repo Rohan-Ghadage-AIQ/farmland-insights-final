@@ -198,6 +198,39 @@ describe('parseApiError: every shape in API_CONTRACT section 2', () => {
       expect(notArray.kind).toBe('validation');
       expect(notArray.kind === 'validation' && notArray.issues).toEqual([]);
     });
+
+    it('maps a structured authored 422 detail ({code, message}) to a domain error with that message', async () => {
+      const error = await parseApiError(
+        jsonResponse(422, {
+          detail: {
+            code: 'ML_BAD_SEASON_WINDOW',
+            message:
+              'Season 2026-09-01..2027-04-30 has not finished yet. Use the latest completed Rabi season 2025-09-01..2026-04-30.',
+          },
+        }),
+      );
+
+      expect(error.kind).toBe('domain');
+      if (error.kind !== 'domain') return;
+      expect(error.status).toBe(422);
+      expect(error.detail).toMatch(/has not finished yet/);
+      expect(userMessage(error)).toMatch(/latest completed Rabi season/);
+    });
+
+    it('keeps a structured authored 5xx message on the server detail without leaking it via userMessage', async () => {
+      const error = await parseApiError(
+        jsonResponse(503, {
+          detail: { code: 'ML_GEE_UNAVAILABLE', message: 'Earth Engine extraction failed.' },
+        }),
+      );
+
+      expect(error.kind).toBe('server');
+      if (error.kind !== 'server') return;
+      expect(error.detail).toBe('Earth Engine extraction failed.');
+      expect(userMessage(error)).toBe(
+        'Something went wrong on our side. Please try again in a moment.',
+      );
+    });
   });
 
   describe('429', () => {

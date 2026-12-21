@@ -283,7 +283,7 @@ export function MlClustersPage({ lockedMode }: MlClustersPageProps = {}) {
   const [mapImage, setMapImage] = useState<string | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
   const [running, setRunning] = useState(false);
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfMode, setPdfMode] = useState<'instant' | 'heatmaps' | null>(null);
   const [mode, setMode] = useState<InputMode>(lockedMode ?? 'farms');
   const isAoiMode = (lockedMode ?? mode) === 'aoi';
   const [farmLimit, setFarmLimit] = useState<string>('all');
@@ -632,9 +632,16 @@ export function MlClustersPage({ lockedMode }: MlClustersPageProps = {}) {
         `Identification complete: ${String(identified.predictions.length)} farms coloured by predicted crop.`,
       );
     } catch (err) {
+      // Authored ML messages (structured server detail) are safe and actionable
+      // here — e.g. an unfinished season or Earth Engine being unavailable —
+      // unlike raw 5xx text, which stays hidden via `userMessage` elsewhere.
       setError(
         isApiError(err)
-          ? userMessage(err)
+          ? err.kind === 'server' &&
+            err.detail.trim() !== '' &&
+            err.detail !== 'Internal Server Error'
+            ? err.detail
+            : userMessage(err)
           : 'Crop identification failed. Please try again in a moment.',
       );
     } finally {
@@ -657,26 +664,57 @@ export function MlClustersPage({ lockedMode }: MlClustersPageProps = {}) {
     }
   };
 
-  const downloadPdfReport = async (): Promise<void> => {
-    if (result === null || downloadingPdf) return;
-    setDownloadingPdf(true);
+  /**
+   * Downloads the ML PDF from the already-processed `result` — identification
+   * is never re-run. The instant variant (`includeHeatmaps: false`) only asks
+   * the server to render the processed result, so it downloads immediately;
+   * the heatmap variant additionally (re)generates per-index heatmap pages
+   * from the latest completed-season imagery (server-cached per AOI+season).
+   */
+  const downloadPdfReport = async (includeHeatmaps: boolean): Promise<void> => {
+    if (result === null || pdfMode !== null) return;
+    setPdfMode(includeHeatmaps ? 'heatmaps' : 'instant');
+    const controller = new AbortController();
+    const timer = window.setTimeout(
+      () => {
+        controller.abort();
+      },
+      includeHeatmaps ? 600_000 : 120_000,
+    );
     try {
       const token = session.getToken();
       const response = await fetch('/api/v1/ml/report-pdf', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${token ?? ''}`,
         },
         body: JSON.stringify({
           result,
           mapImage,
           geojson: result.geojson,
-          includeHeatmaps: true,
+          includeHeatmaps,
         }),
+        signal: controller.signal,
       });
       if (!response.ok) {
-        throw new Error(`PDF report request failed (${String(response.status)})`);
+        let message = 'The PDF report could not be downloaded. Please try again.';
+        try {
+          const body: unknown = await response.clone().json();
+          if (typeof body === 'object' && body !== null && 'detail' in body) {
+            const detail: unknown = body.detail;
+            if (typeof detail === 'object' && detail !== null && 'message' in detail) {
+              const authored: unknown = detail.message;
+              if (typeof authored === 'string' && authored !== '') message = authored;
+            } else if (typeof detail === 'string' && detail !== '') {
+              message = detail;
+            }
+          }
+        } catch {
+          // Non-JSON error body: keep the generic line.
+        }
+        setError(message);
+        return;
       }
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
@@ -689,11 +727,14 @@ export function MlClustersPage({ lockedMode }: MlClustersPageProps = {}) {
         URL.revokeObjectURL(url);
       }
       setError(null);
-      setStatus('PDF report downloaded (with index heatmaps).');
+      setStatus(
+        includeHeatmaps ? 'PDF report downloaded (with index heatmaps).' : 'ML report downloaded.',
+      );
     } catch {
       setError('The PDF report could not be downloaded. Please try again.');
     } finally {
-      setDownloadingPdf(false);
+      window.clearTimeout(timer);
+      setPdfMode(null);
     }
   };
 
@@ -880,15 +921,31 @@ export function MlClustersPage({ lockedMode }: MlClustersPageProps = {}) {
             size="md"
             className="w-full"
             disabled={result === null}
-            loading={downloadingPdf}
+            loading={pdfMode === 'instant'}
             onClick={() => {
-              void downloadPdfReport();
+              void downloadPdfReport(false);
             }}
           >
-            {downloadingPdf
+            {pdfMode === 'instant' ? 'Preparing ML report…' : 'Download ML report (PDF)'}
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
+            className="w-full"
+            disabled={result === null}
+            loading={pdfMode === 'heatmaps'}
+            onClick={() => {
+              void downloadPdfReport(true);
+            }}
+          >
+            {pdfMode === 'heatmaps'
               ? 'Preparing PDF report… (heatmaps can take a few minutes)'
               : 'Download PDF report (with heatmaps)'}
           </Button>
+          <p className="text-fg-muted text-xs">
+            “Download ML report” renders instantly from the processed result above — nothing is
+            re-delineated or re-identified.
+          </p>
         </div>
 
         {error !== null ? (

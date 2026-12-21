@@ -63,10 +63,10 @@ describe('buildMlReport', () => {
 
   it('names the file from the request period', () => {
     expect(mlReportFilename(REQUEST, new Date('2026-12-17T00:00:00Z'))).toBe(
-      'farmland-ml-report-2026-12-01_to_2026-12-14.html',
+      'farmland-ml-report-2026-12-01_to_2026-12-14.pdf',
     );
     expect(mlReportFilename(null, new Date('2026-12-17T00:00:00Z'))).toBe(
-      'farmland-ml-report-2026-12-17.html',
+      'farmland-ml-report-2026-12-17.pdf',
     );
   });
 });

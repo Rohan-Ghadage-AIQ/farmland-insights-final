@@ -7,6 +7,7 @@
 
 import type { MlClusterResult } from '@/api';
 import { escapeHtml, safeMapImage } from '../results/report-html';
+import { withOtherLast } from '../results/ml-crops';
 
 export interface ClusterReportInput {
   readonly result: MlClusterResult;
@@ -83,7 +84,7 @@ h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#1f6b43;ma
 /** Builds the one-page crop-cluster HTML for a multi-farm identification. */
 export function buildClusterReport(input: ClusterReportInput): string {
   const { result } = input;
-  const clusters = result.clusters;
+  const clusters = withOtherLast(result.clusters);
   const clusterFarms = clusters.reduce((sum, cluster) => sum + cluster.farms, 0);
   const totalFarms = clusterFarms > 0 ? clusterFarms : result.predictions.length;
   const totalHa = clusters.reduce((sum, cluster) => sum + cluster.areaHa, 0);
@@ -157,7 +158,8 @@ export function buildClusterReport(input: ClusterReportInput): string {
     `<thead><tr><th>Cluster</th><th>Crop</th>${indexHeaders}</tr></thead>` +
     `<tbody>${indicesRows}</tbody>` +
     `</table></div>` +
-    `<p class="foot">Method: hybrid — ensemble + signature clusters, latest complete Rabi window. ` +
+    `<p class="foot">Method: hybrid — ensemble, one cluster per identified crop, latest complete Rabi window. ` +
+    `“Other” is the training-time bucket for rare crops (fewer than 30 labelled fields each), always listed last. ` +
     `Spectral indices are per-cluster medians over the season from Sentinel-1 + Sentinel-2 signatures.</p>` +
     `</main></body></html>`
   );

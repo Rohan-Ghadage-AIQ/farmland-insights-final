@@ -69,14 +69,13 @@ test.describe('happy path (mocked backend)', () => {
     expect(csv).toContain('grid_id');
     expect(csv).toContain(firstGridId.trim());
 
-    // The short summary report (2 pages) downloads as a self-contained web page.
+    // The short summary report (2 pages) downloads as a PDF (HTML rendered server-side).
     const summaryPromise = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Download summary (2 pages)' }).click();
+    await page.getByRole('button', { name: 'Download summary (2 pages) (PDF)' }).click();
     const summary = await summaryPromise;
-    expect(summary.suggestedFilename()).toMatch(/^farmland-summary-/);
-    const summaryHtml = await fs.readFile(await summary.path(), 'utf-8');
-    expect(summaryHtml).toContain('<html');
-    expect(summaryHtml).toContain('Summary');
+    expect(summary.suggestedFilename()).toMatch(/^farmland-summary-.*\.pdf$/);
+    const summaryPdf = await fs.readFile(await summary.path(), 'utf-8');
+    expect(summaryPdf).toContain('%PDF');
   });
 });
 

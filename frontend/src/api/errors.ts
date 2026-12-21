@@ -30,7 +30,7 @@ export type ApiErrorFields =
     }
   | {
       readonly kind: 'domain';
-      readonly status: 400;
+      readonly status: 400 | 422;
       readonly detail: string;
       /** Technical details. May hold upstream URLs or text: show only under "Technical details". */
       readonly details: Readonly<Record<string, unknown>>;
@@ -152,6 +152,21 @@ function detailString(body: unknown): string {
   return isRecord(body) && typeof body.detail === 'string' ? body.detail : '';
 }
 
+/**
+ * Authored message from a structured error body (the ML endpoints send
+ * `{detail: {code, message}}`): the `message` is written for the user, unlike
+ * raw 500 text. Returns '' when the body carries no such message.
+ */
+function authoredDetailMessage(body: unknown): string {
+  if (!isRecord(body) || !isRecord(body.detail)) return '';
+  return typeof body.detail.message === 'string' ? body.detail.message : '';
+}
+
+/** String detail, else the authored structured message, else ''. */
+function anyDetailMessage(body: unknown): string {
+  return detailString(body) || authoredDetailMessage(body);
+}
+
 /** "body.farm_geojson.features.0" style paths: the leading "body" adds nothing for forms. */
 export function locToFieldPath(loc: ErrorLoc): string {
   const rest = loc[0] === 'body' ? loc.slice(1) : loc;
@@ -227,10 +242,22 @@ export async function parseApiError(response: Response): Promise<ApiError> {
   const body = await readBody(response);
   const { status } = response;
 
-  if (status === 422) return parseValidation(body);
+  if (status === 422) {
+    // A structured authored message (ML endpoints) is a domain error the user
+    // can act on (e.g. "season has not finished yet — use the latest completed
+    // Rabi season…"), not field validation; show it via the domain copy path.
+    const authored = authoredDetailMessage(body);
+    if (authored !== '') {
+      return createApiError(
+        { kind: 'domain', status: 422, detail: authored, details: {}, fieldErrors: {} },
+        authored,
+      );
+    }
+    return parseValidation(body);
+  }
   if (status === 400) return parseDomain(body);
 
-  const detail = detailString(body);
+  const detail = anyDetailMessage(body);
   if (status === 401 || status === 403) {
     return createApiError({ kind: 'auth', status, detail }, 'Not authorised');
   }

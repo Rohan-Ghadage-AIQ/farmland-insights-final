@@ -9,7 +9,7 @@ from time import perf_counter
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.api.endpoints import analysis, auth, forecast, history, ml_crop
+from app.api.endpoints import analysis, auth, forecast, history, ml_crop, reports
 from app.auth import PROPELAUTH_STATE_KEY, initialize_propelauth
 from app.config import get_settings
 from app.exceptions import DomainError
@@ -27,6 +27,7 @@ app.include_router(analysis.router, prefix="/api/v1")
 app.include_router(forecast.router, prefix="/api/v1")
 app.include_router(history.router, prefix="/api/v1")
 app.include_router(ml_crop.router, prefix="/api/v1")
+app.include_router(reports.router, prefix="/api/v1")
 
 
 @app.on_event("startup")

@@ -105,6 +105,18 @@ describe('groupPredictionsByCrop', () => {
     expect(groups.map((g) => g.farms)).toEqual([1, 3]);
   });
 
+  it('always lists Other (the residual rare-crop bucket) last, even when it appears first', () => {
+    const groups = groupPredictionsByCrop([
+      prediction('Other', 'A', '#8a968d'),
+      prediction('Other', 'A', '#8a968d'),
+      prediction('Other', 'A', '#8a968d'),
+      prediction('Wheat', 'B', '#111111'),
+      prediction('Gram', 'C', '#222222'),
+    ]);
+    expect(groups.map((g) => g.crop)).toEqual(['Wheat', 'Gram', 'Other']);
+    expect(groups.map((g) => g.farms)).toEqual([1, 1, 3]);
+  });
+
   it("takes cropColor from the crop's first prediction (null/empty there means null)", () => {
     const groups = groupPredictionsByCrop([
       prediction('Wheat', 'A', '#aaaaaa'),

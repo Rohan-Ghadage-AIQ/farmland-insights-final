@@ -278,6 +278,15 @@ describe('createEndpoints', () => {
           meanConfidence: 0.9,
         },
       ],
+      crops: [
+        {
+          crop: 'wheat',
+          cropColor: '#00aa00',
+          farms: 1,
+          areaHa: 2,
+          indices: { NDVI_peak: 0.8, NDMI_mean: null },
+        },
+      ],
       predictions: [
         {
           field_id: 'f1',
@@ -319,6 +328,86 @@ describe('createEndpoints', () => {
     // Own-crop colour survives parsing alongside (distinct from) the cluster colour.
     expect(result.predictions[0]?.cropColor).toBe('#00aa00');
     expect(result.predictions[0]?.color).toBe('#00ff00');
+    // The per-crop roll-up (with its season indices) parses too.
+    expect(result.crops).toEqual([
+      {
+        crop: 'wheat',
+        cropColor: '#00aa00',
+        farms: 1,
+        areaHa: 2,
+        indices: { NDVI_peak: 0.8, NDMI_mean: null },
+      },
+    ]);
+  });
+
+  it('mlHeatmaps: POSTs geojson and the season window to /api/v1/ml/heatmaps, authenticated', async () => {
+    const geojson = { type: 'FeatureCollection', features: [] };
+    let received: unknown;
+    let auth: string | null = null;
+    server.use(
+      http.post('*/api/v1/ml/heatmaps', async ({ request }) => {
+        received = await request.json();
+        auth = request.headers.get('authorization');
+        return HttpResponse.json({
+          heatmaps: [
+            { index: 'NDVI', png: 'data:image/png;base64,AAA', vmin: 0.1, vmax: 0.9, mean: 0.42 },
+            { index: 'EVI', png: 'BBB' },
+          ],
+          seasonWindow: { start: '2025-09-01', end: '2026-04-30' },
+        });
+      }),
+    );
+    const api = createEndpoints(createApiClient({ getToken: () => 'tok-abc' }));
+
+    const result = await api.mlHeatmaps(geojson, {
+      seasonStart: '2025-09-01',
+      seasonEnd: '2026-04-30',
+    });
+
+    expect(received).toEqual({
+      geojson,
+      seasonStart: '2025-09-01',
+      seasonEnd: '2026-04-30',
+    });
+    expect(auth).toBe('Bearer tok-abc');
+    expect(result.seasonWindow).toEqual({ start: '2025-09-01', end: '2026-04-30' });
+    expect(result.heatmaps[0]).toEqual({
+      index: 'NDVI',
+      png: 'data:image/png;base64,AAA',
+      vmin: 0.1,
+      vmax: 0.9,
+      mean: 0.42,
+    });
+    // Missing stats normalise to null.
+    expect(result.heatmaps[1]).toEqual({
+      index: 'EVI',
+      png: 'BBB',
+      vmin: null,
+      vmax: null,
+      mean: null,
+    });
+  });
+
+  it('mlHeatmaps: uses ML_CLUSTER_TIMEOUT_MS, forwards the caller signal and omits an absent season', async () => {
+    const request = vi.fn().mockResolvedValue({
+      heatmaps: [],
+      seasonWindow: { start: '', end: '' },
+    });
+    const client: ApiClient = { request };
+    const controller = new AbortController();
+    const geojson = { type: 'FeatureCollection', features: [] };
+
+    await createEndpoints(client).mlHeatmaps(geojson, undefined, controller.signal);
+
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/v1/ml/heatmaps',
+        timeoutMs: ML_CLUSTER_TIMEOUT_MS,
+        signal: controller.signal,
+        body: { geojson },
+      }),
+    );
   });
 
   it('mlDelineate: uses ML_CLUSTER_TIMEOUT_MS, forwards the caller signal and defaults targetFieldHa to 1', async () => {

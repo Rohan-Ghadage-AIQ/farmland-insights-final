@@ -276,7 +276,7 @@ def _legend_rows(
     result: dict[str, Any],
     clusters: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Legend rows [{crop, color, farms, areaHa|None}] sorted by farms desc.
+    """Legend rows [{crop, color, farms, areaHa|None}] by farms desc, "Other" last.
 
     Primarily per the farm's OWN predicted crop (``predictions`` present);
     area per farm comes from the result geojson when available, else the
@@ -322,7 +322,7 @@ def _legend_rows(
             }
             for g in groups.values()
         ]
-        rows.sort(key=lambda r: (-r["farms"], r["crop"]))
+        rows.sort(key=lambda r: (r["crop"] == "Other", -r["farms"], r["crop"]))
         return rows, estimated
 
     groups = {}
@@ -349,7 +349,7 @@ def _legend_rows(
         }
         for g in groups.values()
     ]
-    rows.sort(key=lambda r: (-r["farms"], r["crop"]))
+    rows.sort(key=lambda r: (r["crop"] == "Other", -r["farms"], r["crop"]))
     return rows, False
 
 
@@ -520,6 +520,11 @@ def build_report_pdf(
     if not isinstance(result, dict):
         result = {}
     clusters = _dict_list(result.get("clusters"))
+    # "Other" (residual rare-crop bucket from training) always lists last,
+    # whatever its farm count -- same rule as ml_crop_service._other_last_key.
+    clusters.sort(key=lambda c: (str(c.get("crop")) == "Other",
+                                 -(_as_int(c.get("farms")) or 0),
+                                 str(c.get("crop") or "")))
     predictions = _dict_list(result.get("predictions"))
 
     season = result.get("seasonWindow") if isinstance(result.get("seasonWindow"), dict) else {}
@@ -601,7 +606,8 @@ def build_report_pdf(
         "Indices are per-cluster medians of per-farm season mean/peak values "
         "from Sentinel-1 + Sentinel-2 signatures (mean/peak over the season "
         "window per farm, median across the cluster's farms). Method: hybrid "
-        "ensemble + signature clusters.",
+        "ensemble, one cluster per identified crop. 'Other' is the training-time "
+        "bucket for rare crops (<30 labelled fields each) and is always listed last.",
         _S_FOOT,
     ))
 

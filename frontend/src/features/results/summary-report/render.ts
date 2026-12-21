@@ -172,7 +172,11 @@ function masthead(model: SummaryModel): string {
     (crop === '' ? '' : `<p class="crop">${e(crop)}</p>`) +
     stageLine(header) +
     `<dl class="facts">${fact('Field', areaText(model))}${fact('Analysis period', periodText(model))}` +
-    `${fact('Satellite picture', satelliteFact(model))}${fact('Forecast from', dateText(header.forecastDate))}` +
+    fact('Satellite picture', satelliteFact(model)) +
+    (header.mlLine === null || header.mlLine === undefined || header.mlLine === ''
+      ? ''
+      : fact('ML crops', header.mlLine)) +
+    fact('Forecast from', dateText(header.forecastDate)) +
     `${fact('Report made', dateText(header.generatedAt))}</dl></header>`
   );
 }

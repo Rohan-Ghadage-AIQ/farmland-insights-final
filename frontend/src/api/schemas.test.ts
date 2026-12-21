@@ -3,6 +3,8 @@ import {
   analysisResponseSchema,
   authTokenResponseSchema,
   healthResponseSchema,
+  mlClusterResultSchema,
+  mlHeatmapsSchema,
   whoAmIResponseSchema,
 } from './schemas';
 
@@ -49,6 +51,82 @@ describe('healthResponseSchema', () => {
     expect(healthResponseSchema.safeParse({ status: 'ok' }).success).toBe(true);
     expect(healthResponseSchema.safeParse({ status: 'degraded' }).success).toBe(false);
     expect(healthResponseSchema.safeParse({}).success).toBe(false);
+  });
+});
+
+describe('mlClusterResultSchema crops', () => {
+  it('defaults crops to [] for payloads from servers that predate it', () => {
+    const parsed = mlClusterResultSchema.parse({
+      clusters: [],
+      predictions: [],
+      geojson: { type: 'FeatureCollection', features: [] },
+    });
+    expect(parsed.crops).toEqual([]);
+  });
+
+  it('parses the per-crop roll-up with its indices', () => {
+    const parsed = mlClusterResultSchema.parse({
+      clusters: [],
+      crops: [
+        {
+          crop: 'Sorghum',
+          cropColor: '#aa0000',
+          farms: 2,
+          areaHa: 3.5,
+          indices: { NDVI_peak: 0.82, NDMI_mean: null },
+        },
+      ],
+      predictions: [],
+      geojson: { type: 'FeatureCollection', features: [] },
+    });
+    expect(parsed.crops).toEqual([
+      {
+        crop: 'Sorghum',
+        cropColor: '#aa0000',
+        farms: 2,
+        areaHa: 3.5,
+        indices: { NDVI_peak: 0.82, NDMI_mean: null },
+      },
+    ]);
+  });
+});
+
+describe('mlHeatmapsSchema', () => {
+  it('parses heatmaps and the season window', () => {
+    const parsed = mlHeatmapsSchema.parse({
+      heatmaps: [
+        { index: 'NDVI', png: 'data:image/png;base64,AAA', vmin: 0.1, vmax: 0.9, mean: 0.42 },
+        { index: 'EVI', png: 'BBB', vmin: null, vmax: null, mean: null },
+      ],
+      seasonWindow: { start: '2025-09-01', end: '2026-04-30' },
+    });
+    expect(parsed.heatmaps).toEqual([
+      { index: 'NDVI', png: 'data:image/png;base64,AAA', vmin: 0.1, vmax: 0.9, mean: 0.42 },
+      { index: 'EVI', png: 'BBB', vmin: null, vmax: null, mean: null },
+    ]);
+    expect(parsed.seasonWindow).toEqual({ start: '2025-09-01', end: '2026-04-30' });
+  });
+
+  it('defaults missing stats to null and a missing window to empty strings', () => {
+    const parsed = mlHeatmapsSchema.parse({ heatmaps: [{ index: 'NDVI', png: 'AAA' }] });
+    expect(parsed.heatmaps).toEqual([
+      { index: 'NDVI', png: 'AAA', vmin: null, vmax: null, mean: null },
+    ]);
+    expect(parsed.seasonWindow).toEqual({ start: '', end: '' });
+  });
+
+  it('tolerates malformed stats (catches to null) and a missing heatmaps list', () => {
+    const parsed = mlHeatmapsSchema.parse({
+      heatmaps: [{ index: 'NDVI', png: 'AAA', vmin: 'low', vmax: 0.9, mean: 'x' }],
+    });
+    expect(parsed.heatmaps[0]).toEqual({
+      index: 'NDVI',
+      png: 'AAA',
+      vmin: null,
+      vmax: 0.9,
+      mean: null,
+    });
+    expect(mlHeatmapsSchema.parse({}).heatmaps).toEqual([]);
   });
 });
 

@@ -151,3 +151,101 @@ export function fieldMapSvg({
     `<g fill-rule="evenodd">${cellPaths}</g>${outline}${north}</svg>`
   );
 }
+
+// ---------------------------------------------------------------------------------------------
+// ML delineated fields
+// ---------------------------------------------------------------------------------------------
+
+const HEX_FILL = /^#[0-9A-Fa-f]{3,8}$/;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function ringOfLoose(value: unknown): Ring | null {
+  if (!isUnknownArray(value) || value.length === 0) return null;
+  const ring: Position[] = [];
+  for (const position of value) {
+    if (!isUnknownArray(position) || position.length < 2) return null;
+    const [x, y] = position;
+    if (
+      typeof x !== 'number' ||
+      typeof y !== 'number' ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
+    )
+      return null;
+    ring.push([x, y]);
+  }
+  return ring;
+}
+
+function polygonOfLoose(value: unknown): readonly Ring[] | null {
+  if (!Array.isArray(value)) return null;
+  const rings: Ring[] = [];
+  for (const ringValue of value) {
+    const ring = ringOfLoose(ringValue);
+    if (ring !== null) rings.push(ring);
+  }
+  return rings.length === 0 ? null : rings;
+}
+
+/** The polygons of a loose GeoJSON geometry (Polygon/MultiPolygon), or none when unusable. */
+function polygonsOfLoose(geometry: unknown): readonly (readonly Ring[])[] {
+  if (!isPlainRecord(geometry)) return [];
+  const { type, coordinates } = geometry;
+  if (type === 'Polygon') {
+    const polygon = polygonOfLoose(coordinates);
+    return polygon === null ? [] : [polygon];
+  }
+  if (type === 'MultiPolygon' && Array.isArray(coordinates)) {
+    const polygons: (readonly Ring[])[] = [];
+    for (const part of coordinates) {
+      const polygon = polygonOfLoose(part);
+      if (polygon !== null) polygons.push(polygon);
+    }
+    return polygons;
+  }
+  return [];
+}
+
+/**
+ * An inline SVG of ML-delineated fields, each filled by `fillOf` and stroked dark, projected
+ * with the same equirectangular fit as `fieldMapSvg`. Geometries are validated before they
+ * reach the markup and only plain hex fills are emitted (anything else is the no-data fill),
+ * so loose server GeoJSON cannot inject attributes.
+ */
+export function mlFieldsSvg<F extends { readonly geometry?: unknown }>(
+  features: readonly F[],
+  fillOf: (feature: F) => string | null,
+  /** Accessible description of what the map shows. Must already be HTML-escaped. */
+  label: string,
+): string | null {
+  const parsed = features.flatMap((feature) => {
+    const polygons = polygonsOfLoose(feature.geometry);
+    return polygons.length === 0 ? [] : [{ feature, polygons }];
+  });
+  if (parsed.length === 0) return null;
+  const bounds = boundsOf(parsed.flatMap((entry) => entry.polygons.flat()));
+  if (bounds === null) return null;
+  const projection = projectionFor(bounds);
+  const paths = parsed
+    .map((entry) => {
+      const fill = fillOf(entry.feature);
+      const safeFill = fill !== null && HEX_FILL.test(fill) ? fill : NO_DATA_FILL;
+      return `<path d="${pathOf(entry.polygons, projection)}" fill="${safeFill}" stroke="#0e2a30" stroke-width="0.7" stroke-linejoin="round"/>`;
+    })
+    .join('');
+  const north =
+    `<g transform="translate(${String(WIDTH - 22)} 16)" aria-hidden="true">` +
+    '<path d="M0 -10L5 4L0 1L-5 4Z" fill="#0e2a30"/>' +
+    '<text x="0" y="16" text-anchor="middle" font-size="9" font-weight="700" fill="#0e2a30">N</text></g>';
+  return (
+    `<svg class="field-map" viewBox="0 0 ${String(WIDTH)} ${String(HEIGHT)}" role="img" aria-label="${label}">` +
+    `<g fill-rule="evenodd">${paths}</g>${north}</svg>`
+  );
+}

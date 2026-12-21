@@ -75,6 +75,25 @@ CROP_COLORS: dict[str, str] = {
 }
 CROP_COLOR_FALLBACK = "#8a968d"
 
+# "Other" is a TRAINING-TIME catch-all class, not a crop: in the source
+# labelling pipeline (ml_data/croptype/labels.py + source_config.yaml,
+# min_class_count=30, other_policy="group") every crop type with fewer
+# than 30 labelled TRAINING fields was merged into the single "Other"
+# class, so the nine named classes above are the only crop types with
+# enough training data to learn individually. Non-crop/ambiguous labels
+# (Home, Fallow Land, Other Crop, Vegetables) were excluded from training
+# entirely. A farm predicted "Other" therefore means "a rare crop type
+# (or an unfamiliar signature) the model cannot distinguish further" --
+# never a specific identifiable crop. Because it is a residual bucket,
+# "Other" is always listed LAST in crops/clusters/legends regardless of
+# how many farms it contains (see _other_last_key).
+OTHER_CROP = "Other"
+
+
+def _other_last_key(crop: Any, farms: Any):
+    """Sort key putting "Other" last, then farms descending, then name."""
+    return (str(crop) == OTHER_CROP, -int(farms), str(crop))
+
 
 def _crop_color(crop: Any) -> str:
     """Stable colour for a predicted crop name (fallback for unknown/None-ish names)."""
@@ -599,8 +618,57 @@ def _assign_field_ids(gdf) -> list[str]:
     return ids
 
 
-def _validate_season_periods(season_start: str, season_end: str) -> list:
-    """Require the (start, end) window to yield exactly N_PERIODS periods."""
+def _today():
+    """Server-local today as a ``datetime.date`` (injectable seam for tests)."""
+    from datetime import date as _date
+
+    return _date.today()
+
+
+def _latest_completed_rabi(today) -> tuple[str, str]:
+    """Most recent Sep..Apr Rabi season fully elapsed by ``today`` (a date)."""
+    from datetime import date as _date
+
+    # Season containing (Sep..Apr) or most recently started before ``today``.
+    start_year = today.year if today.month >= 9 else today.year - 1
+    if today >= _date(start_year + 1, 4, 30):
+        return (f"{start_year:04d}-09-01", f"{start_year + 1:04d}-04-30")
+    return (f"{start_year - 1:04d}-09-01", f"{start_year:04d}-04-30")
+
+
+def _validate_season_periods(season_start: str, season_end: str, today=None) -> list:
+    """Require the (start, end) window to yield exactly N_PERIODS periods.
+
+    Also rejects windows reaching into the future: the signatures need
+    complete Sentinel-1/2 phenology, so a season that has not ended yet
+    (e.g. 2026-09-01..2027-04-30 requested in December 2026) can only
+    fail downstream in Earth Engine with an opaque error. ``today`` is
+    injectable for tests; it defaults to the server's local date.
+    """
+    from datetime import date as _date
+
+    if hasattr(today, "year"):
+        today_date = today
+    elif isinstance(today, str) and today:
+        today_date = _date.fromisoformat(today[:10])
+    else:
+        today_date = _today()
+    try:
+        start_d = _date.fromisoformat(str(season_start)[:10])
+        end_d = _date.fromisoformat(str(season_end)[:10])
+    except Exception:
+        start_d = end_d = None
+    if end_d is not None and end_d > today_date:
+        latest_start, latest_end = _latest_completed_rabi(today_date)
+        raise MlCropError(
+            422, "ML_BAD_SEASON_WINDOW",
+            f"Season {season_start}..{season_end} has not finished yet, so its "
+            "satellite signatures are not available.",
+            f"Use the latest completed Rabi season {latest_start}..{latest_end} "
+            "(or any Sep..Apr season that has ended).")
+    if start_d is not None and end_d is not None and start_d > end_d:
+        raise MlCropError(422, "ML_BAD_SEASON_WINDOW",
+                          f"Season window {season_start}..{season_end} ends before it starts.")
     _ensure_vendor_path()
     from croptype.gee_extract import periods
 
@@ -703,20 +771,20 @@ def _cluster_label(index: int) -> str:
     return label
 
 
-def _per_cluster_indices(wide, field_ids, infos) -> list[dict[str, Any]]:
-    """Median per-cluster spectral indices from the wide signature frame.
+def _farm_index_summaries(wide, field_ids) -> dict[str, dict[str, float | None]]:
+    """Per-farm mean/peak spectral summaries from the wide signature frame.
 
     For each feature in FEATURES_ALL, per farm take the mean and the peak
     (max) over its available ``<FEAT>_t00..t23`` columns (finite values
-    only); for each final cluster take the median across member farms.
-    Returns one dict per info (aligned with ``infos``) with 20 keys
-    ``<FEAT>_mean`` / ``<FEAT>_peak``, rounded to 3 decimals, or None when
-    unavailable (feature columns missing, or no finite values).
+    only). Returns ``{field_id: {<FEAT>_mean/<FEAT>_peak: float | None}}``
+    with the same 20 keys used by per-cluster/per-crop ``indices``; values
+    are unrounded (medians are rounded by ``_median_index_summary``) and
+    None when unavailable (feature columns missing, or no finite values).
 
     ``wide`` rows are aligned positionally with ``field_ids`` (the
     _predict_long_internal contract: wide is indexed by field_id in that
-    same order). Member indices in ``infos`` are positions into
-    ``field_ids``.
+    same order); when lengths differ, rows are aligned by field_id (frame
+    index or a field_id column) when possible.
     """
     import numpy as np
 
@@ -781,25 +849,65 @@ def _per_cluster_indices(wide, field_ids, infos) -> list[dict[str, Any]]:
                     )
         per_farm[feat] = (mean_arr, peak_arr)
 
+    summaries: dict[str, dict[str, float | None]] = {}
+    for pos, fid in enumerate(fids):
+        summary: dict[str, float | None] = {}
+        for feat in FEATURES_ALL:
+            mean_arr, peak_arr = per_farm[feat]
+            for stat_name, arr in (("mean", mean_arr), ("peak", peak_arr)):
+                value = float(arr[pos]) if len(arr) > pos else float("nan")
+                summary[f"{feat}_{stat_name}"] = value if np.isfinite(value) else None
+        summaries[fid] = summary
+    return summaries
+
+
+def _median_index_summary(farm_summaries) -> dict[str, Any]:
+    """Median across farms of per-farm mean/peak summaries (20 keys).
+
+    ``farm_summaries`` is an iterable of dicts as returned by
+    ``_farm_index_summaries``. Returns ``<FEAT>_mean`` / ``<FEAT>_peak``
+    rounded to 3 decimals, or None when no farm has a finite value.
+    """
+    import numpy as np
+
     def _round3(value: float) -> float | None:
         if not np.isfinite(value):
             return None
         rounded = round(float(value), 3)
         return 0.0 if rounded == 0 else rounded
 
+    summaries = list(farm_summaries or [])
+    summary: dict[str, Any] = {}
+    for feat in FEATURES_ALL:
+        for stat_name in ("mean", "peak"):
+            key = f"{feat}_{stat_name}"
+            values = [float(s[key]) for s in summaries
+                      if s.get(key) is not None and np.isfinite(s[key])]
+            median = float(np.median(values)) if values else float("nan")
+            summary[key] = _round3(median)
+    return summary
+
+
+def _per_cluster_indices(wide, field_ids, infos) -> list[dict[str, Any]]:
+    """Median per-cluster spectral indices from the wide signature frame.
+
+    For each final cluster take the median (across member farms) of the
+    per-farm mean/peak summaries from ``_farm_index_summaries``. Returns
+    one dict per info (aligned with ``infos``) with 20 keys
+    ``<FEAT>_mean`` / ``<FEAT>_peak``, rounded to 3 decimals, or None when
+    unavailable (feature columns missing, or no finite values).
+
+    Member indices in ``infos`` are positions into ``field_ids``.
+    """
+    fids = [str(f) for f in field_ids]
+    n_farms = len(fids)
+    farm_summaries = _farm_index_summaries(wide, fids)
+
     out: list[dict[str, Any]] = []
     for info in infos:
         members = [int(m) for m in info.get("members", []) if 0 <= int(m) < n_farms]
-        idx = np.asarray(members, dtype=int)
-        summary: dict[str, Any] = {}
-        for feat in FEATURES_ALL:
-            mean_arr, peak_arr = per_farm[feat]
-            for stat_name, arr in (("mean", mean_arr), ("peak", peak_arr)):
-                values = arr[idx] if len(idx) else np.zeros(0, dtype=float)
-                values = values[np.isfinite(values)] if len(values) else values
-                median = float(np.median(values)) if len(values) else float("nan")
-                summary[f"{feat}_{stat_name}"] = _round3(median)
-        out.append(summary)
+        out.append(_median_index_summary(
+            farm_summaries[fids[m]] for m in members if fids[m] in farm_summaries))
     return out
 
 
@@ -826,24 +934,35 @@ def _cluster_cache_key(geojson: dict, season_start: str, season_end: str,
 
 
 def _cluster_signatures(signatures, probs, classes, areas=None):
-    """Cluster farms by temporal signature; name clusters by mean probability.
+    """Group farms into ONE cluster per predicted crop.
 
-    ``signatures`` is an (n_farms, n_features) array (wide indices incl.
-    Sentinel-1 + phenology), ``probs`` the ensemble probabilities (n_farms, n_classes) and
-    ``classes`` the class names. Returns (labels, cluster_infos): ``labels``
-    is an int ndarray of sorted-cluster indices (0 = largest cluster) aligned
-    with the input rows, and each info dict has id/crop/color/farms/areaHa/
-    agreementShare/meanConfidence plus ``members`` (input row indices) and
-    ``label_index``. After the coverage and merge-per-crop steps, clusters
-    smaller than ``max(3, ceil(0.01 * n_farms))`` farms are absorbed into
-    their nearest cluster (see _absorb_tiny_clusters), unless only one
-    cluster remains.
+    A cluster is defined by the ensemble's own prediction (argmax of
+    ``probs``): every farm predicted as Wheat belongs to the Wheat cluster,
+    every Maize farm to the Maize cluster, and so on -- including crops
+    predicted for only one or two farms. The number of clusters therefore
+    always equals the number of distinct identified crops, and every
+    cluster is homogeneous by construction (``agreementShare`` is 1.0:
+    all members are predicted as the cluster's crop). Clusters are ordered
+    by farms descending, then crop name -- except "Other" (the residual
+    rare-crop bucket, see ``OTHER_CROP``), which is always last -- and
+    labelled A, B, C... in that order; ``color`` cycles the deterministic
+    ``CLUSTER_PALETTE``.
+
+    The previous signature-KMeans grouping (silhouette-chosen k plus
+    absorption of tiny clusters into their nearest neighbour) is removed:
+    it merged distinct crops into shared clusters -- e.g. 5 identified
+    crops reported as only 2 clusters, one just 45% in agreement with the
+    crop it was named after -- which misstates the identification.
+    ``signatures`` is retained in the signature for call-site
+    compatibility and shape validation only; grouping keys off ``probs``.
+
+    Returns (labels, cluster_infos): ``labels`` is an int ndarray of
+    cluster indices (0 = largest cluster) aligned with the input rows, and
+    each info dict has id/crop/color/farms/areaHa/agreementShare/
+    meanConfidence plus ``members`` (input row indices) and
+    ``label_index``.
     """
     import numpy as np
-    from sklearn.cluster import KMeans
-    from sklearn.decomposition import PCA
-    from sklearn.metrics import silhouette_score
-    from sklearn.preprocessing import StandardScaler
 
     sig = np.asarray(signatures, dtype=float)
     pr = np.asarray(probs, dtype=float)
@@ -863,276 +982,35 @@ def _cluster_signatures(signatures, probs, classes, areas=None):
     if len(area_arr) != n_farms:
         area_arr = np.resize(area_arr, n_farms)
 
-    # Impute any remaining NaN/inf (column mean, else 0) so scaling is safe.
-    sig = np.where(np.isfinite(sig), sig, np.nan)
-    with np.errstate(all="ignore"):
-        col_mean = np.nanmean(sig, axis=0)
-    col_mean = np.where(np.isfinite(col_mean), col_mean, 0.0)
-    inds = np.where(~np.isfinite(sig))
-    if len(inds[0]):
-        sig[inds] = np.take(col_mean, inds[1])
-
     predicted_idx = np.argmax(pr, axis=1)
-    max_prob = pr[np.arange(n_farms), predicted_idx] if n_farms else np.zeros(0)
+    max_prob = pr[np.arange(n_farms), predicted_idx]
 
-    # Qualifying crops: count >= max(3, ceil(0.01 * n_farms)). Every such
-    # crop must end up naming at least one cluster (see coverage loop below).
-    prediction_counts = (np.bincount(predicted_idx, minlength=len(cls))
-                         if len(cls) else np.zeros(0, dtype=int))
-    qualifying_threshold = max(3, int(np.ceil(0.01 * n_farms)))
-    qualifying_idx = [int(i) for i, count in enumerate(prediction_counts)
-                      if int(count) >= qualifying_threshold]
+    # One group per distinct predicted crop; even a single-farm crop keeps
+    # its own cluster (never absorbed into another crop's cluster).
+    groups: dict[int, list[int]] = {}
+    for row_idx, crop_idx in enumerate(predicted_idx.tolist()):
+        groups.setdefault(int(crop_idx), []).append(int(row_idx))
+    # Farms descending, crop name tie-break -- except "Other" (the
+    # residual rare-crop bucket) always last, however many farms it holds.
+    ordered = sorted(groups.items(),
+                     key=lambda kv: _other_last_key(cls[kv[0]], len(kv[1])))
 
-    scaled = StandardScaler().fit_transform(sig)
-    if n_farms >= 30:
-        n_comp = int(min(10, n_farms - 1, scaled.shape[1]))
-        space = PCA(n_components=n_comp, random_state=42).fit_transform(scaled) if n_comp >= 1 else scaled
-    else:
-        space = scaled
-
-    if n_farms == 1:
-        raw_labels = np.zeros(1, dtype=int)
-    elif n_farms >= 30:
-        # Target k from the number of qualifying crops, widened with the
-        # classic silhouette search over 3..8; best silhouette wins. The
-        # coverage loop below then guarantees no qualifying crop is unnamed,
-        # even when silhouette prefers a k below the qualifying-crop count.
-        target_k = int(max(4, min(10, len(qualifying_idx))))
-        candidate_ks = sorted(
-            k for k in ({target_k - 1, target_k, target_k + 1} | set(range(3, 9)))
-            if 3 <= k <= 12 and k <= n_farms - 1
-        )
-        best_labels, best_score = None, None
-        for k in candidate_ks:
-            km = KMeans(n_clusters=k, random_state=42, n_init=10).fit(space)
-            if len(np.unique(km.labels_)) < 2:
-                continue
-            try:
-                score = float(silhouette_score(space, km.labels_))
-            except Exception:
-                continue
-            if best_score is None or score > best_score:
-                best_labels, best_score = km.labels_, score
-        if best_labels is None:
-            best_labels = KMeans(n_clusters=min(3, n_farms), random_state=42, n_init=10).fit(space).labels_
-        raw_labels = np.asarray(best_labels, dtype=int)
-    elif n_farms >= 3:
-        raw_labels = KMeans(n_clusters=min(3, n_farms), random_state=42, n_init=10).fit(space).labels_
-        raw_labels = np.asarray(raw_labels, dtype=int)
-    else:
-        raw_labels = np.zeros(n_farms, dtype=int)
-
-    def _build_infos(current_raw):
-        """Remap raw labels by size desc -> A, B, C... and build cluster infos.
-
-        Colors are (re)assigned here, after the final ordering, so they always
-        follow the sorted order. Recomputed after every coverage split.
-        """
-        current_raw = np.asarray(current_raw, dtype=int)
-        uniq, counts = np.unique(current_raw, return_counts=True)
-        order = sorted(zip(uniq.tolist(), counts.tolist()), key=lambda t: (-t[1], t[0]))
-        remap = {old: new for new, (old, _c) in enumerate(order)}
-        built_labels = np.array([remap[int(v)] for v in current_raw], dtype=int)
-
-        built_infos: list[dict[str, Any]] = []
-        for new_idx, (old_label, _count) in enumerate(order):
-            members = np.where(current_raw == old_label)[0]
-            pred_in = predicted_idx[members]
-            # Name the cluster by mean ensemble probability (not raw plurality count):
-            # a few very confident farms can outweigh many weak plurality votes.
-            mean_probs = pr[members].mean(axis=0) if len(members) else np.zeros(len(cls))
-            crop_idx = int(np.argmax(mean_probs)) if len(mean_probs) else 0
-            majority = pred_in == crop_idx
-            agreement = float(majority.mean()) if len(members) else 0.0
-            mean_conf = float(max_prob[members][majority].mean()) if majority.any() else 0.0
-            built_infos.append({
-                "id": _cluster_label(new_idx),
-                "crop": cls[crop_idx] if cls else "",
-                "color": CLUSTER_PALETTE[new_idx % len(CLUSTER_PALETTE)],
-                "farms": int(len(members)),
-                "areaHa": round(float(area_arr[members].sum()) if len(members) else 0.0, 2),
-                "agreementShare": round(agreement, 4),
-                "meanConfidence": round(mean_conf, 4),
-                "members": [int(m) for m in members],
-                "label_index": int(new_idx),
-            })
-        return built_labels, built_infos
-
-    labels, infos = _build_infos(raw_labels)
-
-    # Coverage guarantee: while a qualifying crop names no cluster, split the
-    # cluster holding the most farms predicted as that crop. Only that
-    # cluster's members are re-clustered (KMeans k=2 in the same PCA/scaled
-    # space); the cluster is replaced by its two subclusters and infos/labels
-    # are rebuilt. Deterministic: missing crops are tried by predicted count
-    # desc then class index; cluster ties by size desc then raw label asc.
-    # This also runs for n_farms < 30 (other than the unchanged n_farms == 1):
-    # a qualifying crop there needs >= 3 farms, which is possible for
-    # 3 <= n_farms < 30, and the initial k=min(3, n) may merge it away.
-    if n_farms > 1:
-        for _split_round in range(14):
-            if len(infos) >= 14:
-                break
-            named_crops = {info["crop"] for info in infos}
-            missing_idx = [idx for idx in qualifying_idx if cls[idx] not in named_crops]
-            if not missing_idx:
-                break
-            missing_idx.sort(key=lambda idx: (-int(prediction_counts[idx]), idx))
-
-            did_split = False
-            for crop_idx in missing_idx:
-                if len(infos) >= 14:
-                    break
-                best_old_label = None
-                best_members = None
-                best_crop_count = 0
-                for old_label in sorted(int(v) for v in np.unique(raw_labels).tolist()):
-                    members = np.where(raw_labels == old_label)[0]
-                    if len(members) < 2:
-                        continue
-                    crop_members = members[predicted_idx[members] == crop_idx]
-                    if len(crop_members) < 2:
-                        continue
-                    if (len(crop_members) > best_crop_count
-                            or (len(crop_members) == best_crop_count
-                                and best_members is not None
-                                and len(members) > len(best_members))):
-                        best_old_label = old_label
-                        best_members = members
-                        best_crop_count = len(crop_members)
-                if best_old_label is None or best_members is None:
-                    continue
-
-                try:
-                    sub_km = KMeans(n_clusters=2, n_init=10, random_state=42).fit(space[best_members])
-                except Exception:
-                    continue
-                sub_labels = np.asarray(sub_km.labels_, dtype=int)
-                sub_unique = sorted(int(v) for v in np.unique(sub_labels).tolist())
-                if len(sub_unique) < 2:
-                    continue
-                new_raw_label = int(np.max(raw_labels)) + 1
-                updated = np.asarray(raw_labels).copy()
-                updated[best_members[sub_labels == sub_unique[1]]] = new_raw_label
-                if np.array_equal(updated, raw_labels):
-                    continue
-                raw_labels = updated
-                did_split = True
-                break
-            if not did_split:
-                break
-            labels, infos = _build_infos(raw_labels)
-
-    def _merge_by_crop(current_labels, current_infos):
-        """One cluster per crop for display: signature sub-groups that the
-        model names with the same crop are merged (the map/legend key is
-        the crop). Returns the inputs unchanged when no crop names two
-        clusters. Merged clusters keep their shared crop name; agreement
-        is the share of members predicted as that crop.
-        """
-        if not current_infos:
-            return current_labels, current_infos
-        merged_by_crop: dict[str, list[int]] = {}
-        crop_order: list[str] = []
-        for info in current_infos:
-            crop_name = str(info["crop"])
-            if crop_name not in merged_by_crop:
-                merged_by_crop[crop_name] = []
-                crop_order.append(crop_name)
-            merged_by_crop[crop_name].extend(int(m) for m in info["members"])
-        if len(merged_by_crop) >= len(current_infos):
-            return current_labels, current_infos
-        merged_infos = []
-        for crop_name in crop_order:
-            members = np.array(sorted(merged_by_crop[crop_name]), dtype=int)
-            crop_idx = cls.index(crop_name) if crop_name in cls else -1
-            pred_in = predicted_idx[members]
-            majority = pred_in == crop_idx
-            merged_infos.append({
-                "crop": crop_name,
-                "farms": int(len(members)),
-                "areaHa": round(float(area_arr[members].sum()), 2),
-                "agreementShare": round(float(majority.mean()), 4) if len(members) else 0.0,
-                "meanConfidence": round(
-                    float(max_prob[members][majority].mean()) if majority.any() else 0.0, 4),
-                "members": [int(m) for m in members],
-            })
-        merged_infos.sort(key=lambda d: (-d["farms"], d["crop"]))
-        old_to_new = {}
-        for new_idx, info in enumerate(merged_infos):
-            info["id"] = _cluster_label(new_idx)
-            info["color"] = CLUSTER_PALETTE[new_idx % len(CLUSTER_PALETTE)]
-            info["label_index"] = int(new_idx)
-            for m in info["members"]:
-                old_to_new[m] = int(new_idx)
-        merged_labels = np.array(
-            [old_to_new[int(i)] for i in range(len(current_labels))], dtype=int)
-        return merged_labels, merged_infos
-
-    def _absorb_tiny_clusters(current_labels, current_infos):
-        """Absorb clusters with < threshold farms into their nearest cluster.
-
-        Runs after the merge-per-crop step. While more than one cluster
-        exists and the smallest cluster has fewer than
-        ``max(3, ceil(0.01 * n_farms))`` farms (the qualifying-crop
-        threshold), merge that cluster's members into the nearest other
-        cluster by Euclidean distance between signature centroids in the
-        scaled/PCA ``space`` already computed above. The merged cluster is
-        rebuilt via _build_infos (mean-probability naming over all merged
-        members -- the name may change -- plus agreement/meanConfidence/
-        area, sorted labels/colours), then _merge_by_crop re-collapses any
-        duplicate crop names the rename may have created. Deterministic
-        tie-breaks by cluster index: the smallest-by-(farms, label_index)
-        cluster is absorbed, and exact distance ties keep the other
-        cluster with the lowest label_index (strict ``<`` scan in
-        label_index order). Capped at the initial number of clusters
-        rounds; every farm stays assigned exactly once.
-        """
-        if len(current_infos) <= 1:
-            return current_labels, current_infos
-        tiny_threshold = qualifying_threshold
-        # Sorted labels double as raw labels for _build_infos (grouping
-        # only; ordering/colour are re-derived there by size desc).
-        work = np.asarray(current_labels, dtype=int).copy()
-        for _round in range(len(current_infos)):
-            if len(current_infos) <= 1:
-                break
-            ordered = sorted(current_infos, key=lambda d: int(d["label_index"]))
-            tiny_info = min(
-                ordered, key=lambda d: (int(d["farms"]), int(d["label_index"])))
-            if int(tiny_info["farms"]) >= tiny_threshold:
-                break
-            tiny_members = np.array(
-                [int(m) for m in tiny_info["members"]], dtype=int)
-            if not len(tiny_members):
-                break
-            tiny_centroid = space[tiny_members].mean(axis=0)
-            target_info = None
-            best_dist = None
-            for info in ordered:
-                if int(info["label_index"]) == int(tiny_info["label_index"]):
-                    continue
-                members = np.array([int(m) for m in info["members"]], dtype=int)
-                if not len(members):
-                    continue
-                dist = float(np.linalg.norm(tiny_centroid - space[members].mean(axis=0)))
-                if not np.isfinite(dist):
-                    dist = float("inf")
-                if best_dist is None or dist < best_dist:
-                    best_dist = dist
-                    target_info = info
-            if target_info is None:
-                break
-            work[tiny_members] = int(target_info["label_index"])
-            new_labels, new_infos = _build_infos(work)
-            new_labels, new_infos = _merge_by_crop(new_labels, new_infos)
-            current_labels, current_infos = new_labels, new_infos
-            work = np.asarray(current_labels, dtype=int).copy()
-        return current_labels, current_infos
-
-    labels, infos = _merge_by_crop(labels, infos)
-    labels, infos = _absorb_tiny_clusters(labels, infos)
-
+    labels = np.zeros(n_farms, dtype=int)
+    infos: list[dict[str, Any]] = []
+    for new_idx, (crop_idx, member_list) in enumerate(ordered):
+        members = np.array(sorted(member_list), dtype=int)
+        labels[members] = int(new_idx)
+        infos.append({
+            "id": _cluster_label(new_idx),
+            "crop": cls[crop_idx],
+            "color": CLUSTER_PALETTE[new_idx % len(CLUSTER_PALETTE)],
+            "farms": int(len(members)),
+            "areaHa": round(float(area_arr[members].sum()), 2),
+            "agreementShare": 1.0,
+            "meanConfidence": round(float(max_prob[members].mean()), 4),
+            "members": [int(m) for m in members],
+            "label_index": int(new_idx),
+        })
     return labels, infos
 
 
@@ -1331,11 +1209,50 @@ def cluster_geojson(geojson: dict, season_start: str = CLUSTER_SEASON_START,
         "indices": indices,
     } for info, indices in zip(infos, cluster_indices)]
 
+    # Per-crop aggregation by each farm's OWN predicted crop (argmax of the
+    # ensemble probs, as in predictions_by_id). Farms dropped by gap-fill
+    # have no prediction and are excluded (same as predictions). Indices
+    # reuse the per-farm summaries behind clusters[].indices: median across
+    # the crop's farms of per-farm mean/peak (same 20 keys).
+    farm_summaries = _farm_index_summaries(wide, field_ids)
+    crop_members: dict[str, list[int]] = {}
+    for i, fid in enumerate(field_ids):
+        pred_entry = predictions_by_id.get(str(fid))
+        if pred_entry is None:
+            continue
+        crop_members.setdefault(str(pred_entry["predicted"]), []).append(i)
+    crops: list[dict[str, Any]] = []
+    for crop, member_idx in crop_members.items():
+        cluster_counts: dict[str, int] = {}
+        for m in member_idx:
+            info = info_by_member.get(int(m))
+            if info is not None:
+                cid = str(info["id"])
+                cluster_counts[cid] = cluster_counts.get(cid, 0) + 1
+        crops.append({
+            "crop": crop,
+            "cropColor": _crop_color(crop),
+            "farms": int(len(member_idx)),
+            "areaHa": round(float(sum(
+                area_by_id.get(str(field_ids[m]), 0.0) for m in member_idx)), 2),
+            "indices": _median_index_summary(
+                farm_summaries[str(field_ids[m])] for m in member_idx
+                if str(field_ids[m]) in farm_summaries),
+            "clusters": [
+                {"id": cid, "farms": int(count)}
+                for cid, count in sorted(
+                    cluster_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            ],
+        })
+    # Farms descending, name tie-break -- with "Other" always last.
+    crops.sort(key=lambda c: _other_last_key(c["crop"], c["farms"]))
+
     result = {
         "seasonWindow": {"start": season_start, "end": season_end, "periods": N_PERIODS},
         "membersUsed": list(members),
         "modelKind": "ensemble" if len(members) > 1 else "field",
         "clusters": clusters,
+        "crops": crops,
         "predictions": predictions,
         "geojson": {"type": "FeatureCollection", "features": enriched_features},
     }
@@ -1361,6 +1278,11 @@ def delineate_and_cluster(geojson: dict, season_start: str = CLUSTER_SEASON_STAR
     from app.services import crop_boundary
 
     season_start, season_end = str(season_start), str(season_end)
+    # Fail fast on an unfinished/future season BEFORE delineation: the
+    # boundary composites derive their windows from this same season,
+    # so an incomplete season would otherwise surface as an opaque
+    # Earth Engine failure instead of the actionable 422 above.
+    _validate_season_periods(season_start, season_end)
     delin_start, delin_end = season_start, season_end
     if (season_start, season_end) == (CLUSTER_SEASON_START, CLUSTER_SEASON_END):
         delin_start = crop_boundary.DEFAULT_SEASON_START

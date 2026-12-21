@@ -95,7 +95,21 @@ export interface FarmerTile {
   readonly line: string;
 }
 
+export interface FarmerMlCropRow {
+  readonly crop: string;
+  readonly color: string;
+  readonly farms: number;
+  readonly acres: string | null;
+}
+
+export interface FarmerMlSection {
+  readonly fields: number;
+  readonly crops: readonly FarmerMlCropRow[];
+  readonly otherNote: boolean;
+}
+
 export interface FarmerReportModel {
+  readonly ml: FarmerMlSection | null;
   readonly tiles: readonly FarmerTile[];
   /** True when the crop health map could not be drawn (too little NDVI). */
   readonly cropUnseen: boolean;

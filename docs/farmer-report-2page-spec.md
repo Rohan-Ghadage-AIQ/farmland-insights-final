@@ -1,6 +1,6 @@
-# Farmer report (2 pages): spec
+# Farmer report (2-3 pages): spec
 
-A second download next to the detailed **Summary and action report**. That report stays as it is. This one is built from the same `SummaryModel` and covers only three things: **field condition, actions, weather**. A4, at most 2 pages, body text 12 pt or larger.
+A second download next to the detailed **Summary and action report**. That report stays as it is. This one is built from the same `SummaryModel` and covers only: **field condition, actions, weather**, plus an optional ML crop page (below) when the ML crop run finished. A4, at most 3 pages (2 when the ML page is absent), body text 12 pt or larger.
 
 ## Writing rules (all blocks)
 - Sentences of **12 words or fewer**. Use plain words and active voice.
@@ -38,7 +38,17 @@ Use the worst band from `bottomLine.status`. If the band is `expected`, show "Go
 - Show a priority marker (red ● High / amber ● Medium). Do not show the words "priority" or "why".
 - If there are no actions, show `nothingUrgentText` in one line.
 
-## Page 2
+## Optional ML page: What is growing where (after Page 1, before weather)
+
+- Drawn **only when the ML crop run finished** (`model.ml` is not null: the satellite split the field into small fields and named a crop for each). When it is absent the report stays at 2 pages and the weather page ("Page 2" below) follows Page 1 directly.
+- Title: "What is growing where".
+- Intro: one sentence, 12 words or fewer, with the small-field count, e.g. "The satellite split your field into 44 small fields." Use "1 small field" for a single field.
+- Map: the small fields coloured by crop, each crop in its own colour and **Other last**, full width, with a north arrow. When there are no field shapes to draw, leave the map out; the list below still shows.
+- List, in the same order as the map (Other last), one row per crop: colour swatch, crop name, then on the right the field count and area, e.g. "28 small fields · about 98 acres". Areas are whole numbers; leave the area out when it is not known.
+- When Other is in the list, add exactly this note: "Other means a rare crop the satellite cannot name clearly."
+- All writing rules above apply: no index names, scores, decimals or percentages.
+
+## Page 2 (last page when the ML page is absent, page 3 with it)
 
 ### D. Weather next 7 days
 - Grid of 7 columns from `weather.days`: day name and date, an icon (sun / cloud-rain), **High / Low °C** (whole numbers), and "Rain 3 mm" or "No rain". Leave out wind unless it is over 20 km/h; in that case show "Windy".
@@ -72,7 +82,7 @@ The forecast-from/analysis-period lines, cell count and grid size; the "Why" col
 > 1. ● Medium · Walk the field, check even crop · Whole field · **Today**
 > 2. ● High · Feel soil by hand, 15 cm deep · Whole field · **By Sat 12 Dec**
 
-**Page 2**
+**Page 2** (the last page; page 3 when the ML page above is present — this run had no ML page)
 
 > **Weather next 7 days**
 > | Fri 11 | Sat 12 | Sun 13 | Mon 14 | Tue 15 | Wed 16 | Thu 17 |

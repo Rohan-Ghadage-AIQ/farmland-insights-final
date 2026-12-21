@@ -1,16 +1,27 @@
+import type { MlClusterResult } from '@/api';
+import { safeCropColor } from '../ml-crops';
 import { escapeHtml as e } from '../report-html';
-import { MAP_HEIGHT, MAP_WIDTH, fieldMapSvg, mapProjector } from '../report-map';
+import { MAP_HEIGHT, MAP_WIDTH, fieldMapSvg, mapProjector, mlFieldsSvg } from '../report-map';
 import type { MapGeometry } from '../summary-report/render-map';
-import type { ActionIcon, FarmerMap, FarmerReportModel, FarmerTone } from './model';
+import type {
+  ActionIcon,
+  FarmerMap,
+  FarmerMlSection,
+  FarmerReportModel,
+  FarmerTone,
+} from './model';
 
 /**
- * The picture farmer report: two A4 pages. Page 1: big traffic-light boxes, the crop health and
- * water maps with acres per colour, and what to do. Page 2: compared with past years, weather and
- * reminders. Only fixed colours, numbers and escaped text reach the markup.
+ * The picture farmer report: A4 pages. Page 1: big traffic-light boxes, the crop health and
+ * water maps with acres per colour, and what to do. Optional ML page, only when the ML crop
+ * section is present: small fields by crop, as a map and a list. Last page: compared with past
+ * years, weather and reminders. Only fixed colours, numbers and escaped text reach the markup.
  */
 
 export interface FarmerRenderOptions {
   readonly geometry?: MapGeometry | undefined;
+  /** ML delineation result for the optional crop page's map; the page still lists crops without it. */
+  readonly mlResult?: MlClusterResult | null | undefined;
 }
 
 const TONE: Readonly<Record<FarmerTone, { fill: string; soft: string }>> = {
@@ -218,6 +229,51 @@ function actionsBlock(m: FarmerReportModel): string {
   return `<div class="jobs">${jobs}</div>`;
 }
 
+const ML_HEX_FILL = /^#[0-9A-Fa-f]{3,8}$/;
+
+/** A field's fill: its `cropColor` hex when present, else its `crop`, else null (no-data fill). */
+function mlFeatureFill(feature: Readonly<Record<string, unknown>>): string | null {
+  const properties: unknown = feature.properties;
+  if (typeof properties !== 'object' || properties === null || Array.isArray(properties))
+    return null;
+  const p = properties as Readonly<Record<string, unknown>>;
+  const cropColor = p.cropColor;
+  if (typeof cropColor === 'string' && ML_HEX_FILL.test(cropColor)) return cropColor;
+  const crop = p.crop;
+  return typeof crop === 'string' && crop !== '' ? crop : null;
+}
+
+function mlPageBlock(m: FarmerReportModel, options: FarmerRenderOptions): string {
+  // Null (or a model built before the field existed) draws no ML page, leaving the
+  // rest of the report byte-identical.
+  const ml: FarmerMlSection | null = m.ml ?? null;
+  if (ml === null) return '';
+  const features = options.mlResult?.geojson.features ?? [];
+  const svg = mlFieldsSvg(features, mlFeatureFill, e('Map of small fields by crop'));
+  const mapCard = svg === null ? '' : `<article class="card">${svg}</article>`;
+  const intro =
+    ml.fields === 1
+      ? 'The satellite split your field into 1 small field.'
+      : `The satellite split your field into ${String(ml.fields)} small fields.`;
+  const rows = ml.crops
+    .map((row) => {
+      const count = `${String(row.farms)} small field${row.farms === 1 ? '' : 's'}`;
+      const right = row.acres === null || row.acres === '' ? count : `${count} · ${row.acres}`;
+      return (
+        `<li><span class="sw" style="background:${safeCropColor(row.color)}"></span>` +
+        `<span>${e(row.crop)}</span><span class="amt">${e(right)}</span></li>`
+      );
+    })
+    .join('');
+  const note = ml.otherNote
+    ? `<p class="note">${e('Other means a rare crop the satellite cannot name clearly.')}</p>`
+    : '';
+  return (
+    `<section class="page"><section><h2>What is growing where</h2><p>${e(intro)}</p>` +
+    `${mapCard}<ul class="legend">${rows}</ul>${note}</section></section>`
+  );
+}
+
 const num = (n: number | null): string => (n === null ? '–' : String(n));
 
 function weatherBlock(m: FarmerReportModel): string {
@@ -241,7 +297,10 @@ function weatherBlock(m: FarmerReportModel): string {
   );
 }
 
-/** A self-contained, print-ready picture report: exactly two A4 pages. */
+/**
+ * A self-contained, print-ready picture report: page 1 (status and actions), the optional ML
+ * crop page, then the weather page. Two A4 pages when there is no ML section, three with one.
+ */
 export function renderFarmerHtml(m: FarmerReportModel, options: FarmerRenderOptions = {}): string {
   const today = m.maps.filter((x) => x.id !== 'change');
   const change = m.maps.filter((x) => x.id === 'change');
@@ -254,6 +313,7 @@ export function renderFarmerHtml(m: FarmerReportModel, options: FarmerRenderOpti
     `<section class="page">${headerBlock(m)}${tilesBlock(m)}` +
     (todayMaps === '' ? '' : `<section><h2>Your field today</h2>${todayMaps}</section>`) +
     `<section><h2>What to do this week</h2>${actionsBlock(m)}</section></section>`;
+  const mlPage = mlPageBlock(m, options);
   const remember = m.remember.map((line) => `<li>${e(line)}</li>`).join('');
   const page2 =
     `<section class="page">` +
@@ -267,6 +327,6 @@ export function renderFarmerHtml(m: FarmerReportModel, options: FarmerRenderOpti
     '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     `<title>${e(`Farmer report: ${m.header.crop ?? m.header.title}`)}</title>` +
-    `<style>${STYLE}</style></head><body>${page1}${page2}</body></html>`
+    `<style>${STYLE}</style></head><body>${page1}${mlPage}${page2}</body></html>`
   );
 }

@@ -14,11 +14,11 @@ export function buildSummaryReport(input: ReportInput): string {
   });
 }
 
-/** `farmland-summary-2024-01-01_to_2024-02-15.html`, or a dated name without a request. */
+/** `farmland-summary-2024-01-01_to_2024-02-15.pdf`, or a dated name without a request. */
 export function summaryReportFilename(
   request: FarmAnalysisRequest | null | undefined,
   generatedAt: Date,
 ): string {
-  if (request) return `farmland-summary-${request.start_date}_to_${request.end_date}.html`;
-  return `farmland-summary-${generatedAt.toISOString().slice(0, 10)}.html`;
+  if (request) return `farmland-summary-${request.start_date}_to_${request.end_date}.pdf`;
+  return `farmland-summary-${generatedAt.toISOString().slice(0, 10)}.pdf`;
 }

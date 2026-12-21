@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { MlClusterResult, MlHeatmap } from '@/api';
 import type { FarmAnalysisRequest, FarmFeatureCollection } from '@/domain';
 import {
   GOOD_SCORE,
@@ -8,7 +9,7 @@ import {
   reportFilename,
   type ReportLegend,
 } from './report';
-import { makeCell } from './test-support';
+import { makeCell, nth } from './test-support';
 
 const GENERATED = new Date('2024-02-16T09:30:00Z');
 
@@ -94,13 +95,11 @@ describe('escapeHtml', () => {
 
 describe('reportFilename', () => {
   it('names the file after the analysis period', () => {
-    expect(reportFilename(REQUEST, GENERATED)).toBe(
-      'farmland-report-2024-01-01_to_2024-02-15.html',
-    );
+    expect(reportFilename(REQUEST, GENERATED)).toBe('farmland-report-2024-01-01_to_2024-02-15.pdf');
   });
 
   it('falls back to the generation date without a request', () => {
-    expect(reportFilename(null, GENERATED)).toBe('farmland-report-2024-02-16.html');
+    expect(reportFilename(null, GENERATED)).toBe('farmland-report-2024-02-16.pdf');
   });
 });
 
@@ -508,5 +507,294 @@ describe('Farmonaut-compatible method', () => {
 
     expect(html).not.toContain('Farmonaut-compatible');
     expect(html).not.toContain('top-of-atmosphere');
+  });
+});
+
+describe('ML crop identification pages', () => {
+  const ML_RESULT: MlClusterResult = {
+    seasonWindow: { start: '2025-09-01', end: '2026-04-30', periods: 24 },
+    membersUsed: [],
+    modelKind: null,
+    clusters: [
+      {
+        id: 'A',
+        crop: 'Sorghum',
+        color: '#aa0000',
+        farms: 2,
+        areaHa: 3.5,
+        agreementShare: 1,
+        meanConfidence: 0.9,
+        indices: { NDVI_peak: 0.8 },
+      },
+    ],
+    crops: [
+      {
+        crop: 'Sorghum',
+        cropColor: '#aa0000',
+        farms: 2,
+        areaHa: 3.5,
+        indices: { NDVI_peak: 0.82, NDMI_mean: 0.22, ZZZ_extra: 1.5 },
+      },
+      {
+        crop: '<script>alert(1)</script>',
+        cropColor: 'red" onerror="x',
+        farms: 1,
+        areaHa: 1.25,
+        indices: { NDVI_peak: 0.7 },
+      },
+    ],
+    predictions: [
+      {
+        field_id: 'f1',
+        predicted: 'Sorghum',
+        confidence: 0.9,
+        cluster: 'A',
+        clusterCrop: 'Sorghum',
+        color: '#aa0000',
+        cropColor: '#aa0000',
+        top: [],
+      },
+    ],
+    geojson: {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { field_id: 'f1' },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [72.4, 23.6],
+                [72.405, 23.6],
+                [72.405, 23.605],
+                [72.4, 23.605],
+                [72.4, 23.6],
+              ],
+            ],
+          },
+        },
+        {
+          type: 'Feature',
+          properties: { cropColor: '#00aa00' },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [72.405, 23.6],
+                [72.41, 23.6],
+                [72.41, 23.605],
+                [72.405, 23.605],
+                [72.405, 23.6],
+              ],
+            ],
+          },
+        },
+      ],
+    },
+  };
+
+  const WITH_ML = buildHtmlReport({
+    cells: CELLS,
+    request: REQUEST,
+    farm: FARM,
+    imagery: { image_date: '2024-02-10', optical_date: '2024-02-10', radar_date: '2024-02-09' },
+    mapImage: PNG,
+    legend: LEGEND,
+    mlResult: ML_RESULT,
+    generatedAt: GENERATED,
+  });
+
+  it('puts the ML pages first, right after the cover, and numbers the contents to match', () => {
+    const ids = [...WITH_ML.matchAll(/<section class="page" id="([^"]+)">/g)].map((m) => m[1]);
+    expect(ids.slice(0, 4)).toEqual(['cover', 'ml-map', 'ml-indices', 'summary']);
+    expect(ids.at(-1)).toBe('cells');
+    expect(pageOf(WITH_ML, 'ml-map')).toContain('<span class="pno">02</span>');
+    expect(pageOf(WITH_ML, 'ml-indices')).toContain('<span class="pno">03</span>');
+    expect(pageOf(WITH_ML, 'summary')).toContain('<span class="pno">04</span>');
+    expect(pageOf(WITH_ML, 'cells')).toContain('<span class="pno">17</span>');
+    const cover = pageOf(WITH_ML, 'cover');
+    expect(cover).toMatch(
+      /href="#ml-map">Crop identification — delineated fields<\/a><\/td><td>2<\/td>/,
+    );
+    expect(cover).toMatch(/href="#ml-indices">Crop identification — indices<\/a><\/td><td>3<\/td>/);
+    expect(cover).toMatch(/href="#summary">Field summary<\/a><\/td><td>4<\/td>/);
+    // The ML contents rows come before the field-summary row.
+    expect(cover.indexOf('href="#ml-map"')).toBeLessThan(cover.indexOf('href="#summary"'));
+    expect(cover.indexOf('href="#ml-indices"')).toBeLessThan(cover.indexOf('href="#summary"'));
+  });
+
+  it('draws the delineated fields by crop colour with a legend of farms and hectares', () => {
+    const page = pageOf(WITH_ML, 'ml-map');
+    expect(page).toContain('Crop identification — delineated fields');
+    expect(page).toContain('2 fields delineated · 2 crops · 1 clusters');
+    expect(page).toContain('<svg class="field-map"');
+    // First field takes its prediction's crop colour, the second its own cropColor property.
+    expect(page).toContain('fill="#aa0000"');
+    expect(page).toContain('fill="#00aa00"');
+    expect(page).toContain('stroke="#0e2a30"');
+    expect(page).toContain('Sorghum (2 fields · 3.5 ha)');
+  });
+
+  it('escapes ML crop names and refuses non-hex crop colours', () => {
+    expect(WITH_ML).not.toContain('<script>alert(1)</script>');
+    expect(WITH_ML).not.toContain('onerror');
+    expect(WITH_ML).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    // The hostile colour falls back to the neutral grey in the legend swatch.
+    expect(WITH_ML).toContain('background:#8a968d');
+  });
+
+  it('tabulates the clusters and transposes the per-crop season indices', () => {
+    const page = pageOf(WITH_ML, 'ml-indices');
+    expect(page).toContain('Crop identification — indices');
+    expect(page).toContain('<th>Cluster</th>');
+    expect(page).toContain('<td>Sorghum</td>');
+    expect(page).toContain('<td class="num">100%</td>');
+    expect(page).toContain('Season indices by crop');
+    expect(page).toContain('<th>NDVI_peak</th>');
+    expect(page).toContain('<td class="num">0.82</td>');
+    expect(page).toContain('<td class="num">0.70</td>');
+    // NDMI_mean is missing for the second crop: an em dash, never a blank or a zero.
+    expect(page).toMatch(/<th>NDMI_mean<\/th><td class="num">0\.22<\/td><td class="num">—<\/td>/);
+    // Keys outside the known season list still appear, after the known ones.
+    expect(page).toContain('<th>ZZZ_extra</th>');
+    expect(page).toContain('Method: ML delineation and crop identification');
+  });
+
+  it('aggregates crops from the predictions when the result carries no crops[]', () => {
+    const legacy: MlClusterResult = {
+      ...ML_RESULT,
+      crops: [],
+      predictions: [
+        nth(ML_RESULT.predictions, 0),
+        {
+          field_id: 'f2',
+          predicted: 'Sorghum',
+          confidence: 0.8,
+          cluster: 'A',
+          clusterCrop: 'Sorghum',
+          color: '#aa0000',
+          cropColor: '#aa0000',
+          top: [],
+        },
+        {
+          field_id: 'f3',
+          predicted: 'Gram',
+          confidence: 0.7,
+          cluster: null,
+          clusterCrop: null,
+          color: null,
+          cropColor: '#0000aa',
+          top: [],
+        },
+      ],
+    };
+    const html = buildHtmlReport({ cells: CELLS, mlResult: legacy, generatedAt: GENERATED });
+    const page = pageOf(html, 'ml-map');
+    expect(page).toContain('Sorghum (2 fields)');
+    expect(page).toContain('Gram (1 field)');
+    // No per-crop indices without crops[]: the transposed table is left out entirely.
+    expect(pageOf(html, 'ml-indices')).not.toContain('Season indices by crop');
+    // The clusters table still prints.
+    expect(pageOf(html, 'ml-indices')).toContain('<td>Sorghum</td>');
+  });
+
+  it('adds nothing when there is no ML result', () => {
+    expect(FULL).not.toContain('Crop identification — delineated fields');
+    expect(FULL).not.toContain('ml-map');
+    expect(FULL).not.toContain('ml-indices');
+  });
+
+  describe('ML heatmap pages', () => {
+    const HEATMAPS: readonly MlHeatmap[] = [
+      {
+        index: 'NDVI',
+        png: 'data:image/png;base64,iVBORw0KGgo=',
+        vmin: 0.1,
+        vmax: 0.9,
+        mean: 0.42,
+      },
+      // Plain base64 (no data: prefix): the report must add it.
+      { index: 'EVI', png: 'iVBORw0KGgoAAA', vmin: null, vmax: null, mean: null },
+      {
+        index: '<script>alert(1)</script>',
+        png: 'data:image/png;base64,AAAA"onerror="alert(1)',
+        vmin: 0,
+        vmax: 1,
+        mean: 0.5,
+      },
+    ];
+
+    const WITH_HEATMAPS = buildHtmlReport({
+      cells: CELLS,
+      request: REQUEST,
+      farm: FARM,
+      imagery: { image_date: '2024-02-10', optical_date: '2024-02-10', radar_date: '2024-02-09' },
+      mapImage: PNG,
+      legend: LEGEND,
+      mlResult: ML_RESULT,
+      mlHeatmaps: HEATMAPS,
+      generatedAt: GENERATED,
+    });
+
+    it('renders one page per heatmap after the ML indices page and before the field summary', () => {
+      const ids = [...WITH_HEATMAPS.matchAll(/<section class="page" id="([^"]+)">/g)].map(
+        (m) => m[1],
+      );
+      expect(ids.slice(0, 7)).toEqual([
+        'cover',
+        'ml-map',
+        'ml-indices',
+        'ml-heatmap-ndvi',
+        'ml-heatmap-evi',
+        'ml-heatmap-script-alert-1-script',
+        'summary',
+      ]);
+      expect(pageOf(WITH_HEATMAPS, 'ml-heatmap-ndvi')).toContain('<span class="pno">04</span>');
+      expect(pageOf(WITH_HEATMAPS, 'ml-heatmap-evi')).toContain('<span class="pno">05</span>');
+      expect(pageOf(WITH_HEATMAPS, 'summary')).toContain('<span class="pno">07</span>');
+      const cover = pageOf(WITH_HEATMAPS, 'cover');
+      expect(cover).toMatch(/href="#ml-heatmap-ndvi">NDVI — season heatmap<\/a><\/td><td>4<\/td>/);
+      expect(cover).toMatch(/href="#ml-heatmap-evi">EVI — season heatmap<\/a><\/td><td>5<\/td>/);
+      expect(cover.indexOf('href="#ml-heatmap-ndvi"')).toBeLessThan(
+        cover.indexOf('href="#summary"'),
+      );
+    });
+
+    it('shows the title, season window, stats line and full-width image for a heatmap', () => {
+      const page = pageOf(WITH_HEATMAPS, 'ml-heatmap-ndvi');
+      expect(page).toContain('NDVI — season heatmap');
+      expect(page).toContain('Season 2025-09-01 to 2026-04-30');
+      expect(page).toContain('Mean 0.42 · Min 0.10 · Max 0.90');
+      expect(page).toContain(
+        '<img class="photo" src="data:image/png;base64,iVBORw0KGgo=" alt="NDVI season heatmap">',
+      );
+    });
+
+    it('prefixes a plain-base64 png and dashes missing stats', () => {
+      const page = pageOf(WITH_HEATMAPS, 'ml-heatmap-evi');
+      expect(page).toContain('src="data:image/png;base64,iVBORw0KGgoAAA"');
+      expect(page).toContain('Mean — · Min — · Max —');
+    });
+
+    it('escapes a hostile index and drops a png that is not plain base64', () => {
+      expect(WITH_HEATMAPS).not.toContain('<script>alert(1)</script>');
+      expect(WITH_HEATMAPS).not.toContain('onerror');
+      expect(WITH_HEATMAPS).toContain('&lt;script&gt;alert(1)&lt;/script&gt; — season heatmap');
+      expect(pageOf(WITH_HEATMAPS, 'ml-heatmap-script-alert-1-script')).not.toContain('<img');
+    });
+
+    it('adds no heatmap pages when mlHeatmaps is absent or empty, and still orders ML first', () => {
+      expect(WITH_ML).not.toContain('season heatmap');
+      const empty = buildHtmlReport({
+        cells: CELLS,
+        mlResult: ML_RESULT,
+        mlHeatmaps: [],
+        generatedAt: GENERATED,
+      });
+      const ids = [...empty.matchAll(/<section class="page" id="([^"]+)">/g)].map((m) => m[1]);
+      expect(ids.slice(0, 4)).toEqual(['cover', 'ml-map', 'ml-indices', 'summary']);
+      expect(empty).not.toContain('season heatmap');
+    });
   });
 });

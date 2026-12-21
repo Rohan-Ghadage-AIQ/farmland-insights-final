@@ -42,6 +42,8 @@ export interface SummaryHeader {
   readonly forecastDate: string | null;
   /** One short line, e.g. "Day 45 after sowing: vegetative stage"; absent when there is nothing to say. */
   readonly stageText?: string | null;
+  /** One line on the ML crop identification, when the user ran it in the panel; else absent. */
+  readonly mlLine?: string | null;
   readonly generatedAt: string;
 }
 

@@ -31,12 +31,14 @@ import {
   type GridAnalysisFeature,
   type PaletteMode,
 } from '@/domain';
-import type { ForecastResponse } from '@/api';
+import type { ForecastResponse, MlClusterResult, MlHeatmap } from '@/api';
 import { FORECAST_PAGE_ID, PAST_WEATHER_ID, forecastBody } from './report-forecast';
 import {
   ARCS,
   MARK,
+  PNG_PREFIX,
   escapeHtml,
+  pngDataUrl,
   safeDate,
   safeMapImage,
   type HistoryInput,
@@ -57,7 +59,14 @@ import {
   type ReportIndex,
   type ReportIndexGroup,
 } from './report-indices';
-import { fieldMapSvg } from './report-map';
+import {
+  mlCropSummaries,
+  mlFieldCount,
+  safeCropColor,
+  withOtherLast,
+  type MlCropSummary,
+} from './ml-crops';
+import { fieldMapSvg, mlFieldsSvg } from './report-map';
 import {
   ANOMALY_PAGE_ID,
   PICTURES_PAGE_ID,
@@ -120,6 +129,18 @@ export interface ReportInput {
   readonly forecast?: ForecastResponse | null | undefined;
   /** Colours of every colour-scale map; `standard` when omitted. */
   readonly paletteMode?: PaletteMode | undefined;
+  /**
+   * The ML delineation + crop-identification result, when the user ran it in the panel. The
+   * ML pages come first in the full report — immediately after the cover, before every other
+   * content page — only when this is present; reports without it are unchanged.
+   */
+  readonly mlResult?: MlClusterResult | null | undefined;
+  /**
+   * Per-index season heatmaps for the ML pages (from `POST /api/v1/ml/heatmaps`), one page
+   * each right after the ML indices page. Absent or empty leaves the report with no heatmap
+   * pages; the ML pages and everything else are unchanged.
+   */
+  readonly mlHeatmaps?: readonly MlHeatmap[] | null | undefined;
   readonly generatedAt: Date;
 }
 
@@ -172,13 +193,13 @@ function safeGradient(value: string): string | null {
   return GRADIENT_PATTERN.test(value) ? value : null;
 }
 
-/** `farmland-report-2024-01-01_to_2024-02-15.html`, or a dated name without a request. */
+/** `farmland-report-2024-01-01_to_2024-02-15.pdf`, or a dated name without a request. */
 export function reportFilename(
   request: FarmAnalysisRequest | null | undefined,
   generatedAt: Date,
 ): string {
-  if (request) return `farmland-report-${request.start_date}_to_${request.end_date}.html`;
-  return `farmland-report-${generatedAt.toISOString().slice(0, 10)}.html`;
+  if (request) return `farmland-report-${request.start_date}_to_${request.end_date}.pdf`;
+  return `farmland-report-${generatedAt.toISOString().slice(0, 10)}.pdf`;
 }
 
 function percent(part: number, total: number): string {
@@ -842,6 +863,260 @@ function notesHtml(keys: readonly string[], hasMap: boolean, hasTerrain: boolean
 }
 
 // ---------------------------------------------------------------------------------------------
+// ML crop identification pages
+// ---------------------------------------------------------------------------------------------
+
+const ML_MAP_PAGE_ID = 'ml-map';
+const ML_INDICES_PAGE_ID = 'ml-indices';
+const ML_MAP_TITLE = 'Crop identification — delineated fields';
+const ML_INDICES_TITLE = 'Crop identification — indices';
+
+function isLooseRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function looseString(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/**
+ * The fill for one delineated field: its own `cropColor` property when the server sent one,
+ * else its prediction's colour, else its crop's colour (the legend aggregation). Only plain
+ * hex colours pass `safeCropColor`; anything else becomes the fallback grey downstream.
+ */
+function mlFillOf(
+  ml: MlClusterResult,
+  crops: readonly MlCropSummary[],
+  feature: Record<string, unknown>,
+): string | null {
+  const properties = isLooseRecord(feature.properties) ? feature.properties : {};
+  const own = looseString(properties.cropColor);
+  if (own !== null) return safeCropColor(own);
+  const fieldId =
+    looseString(properties.field_id) ??
+    (typeof feature.id === 'string' || typeof feature.id === 'number' ? String(feature.id) : null);
+  const prediction =
+    fieldId === null ? undefined : ml.predictions.find((entry) => entry.field_id === fieldId);
+  if (prediction !== undefined) {
+    if (prediction.cropColor !== null && prediction.cropColor !== '')
+      return safeCropColor(prediction.cropColor);
+    const cropSummary = crops.find((crop) => crop.crop === prediction.predicted);
+    return cropSummary === undefined ? null : safeCropColor(cropSummary.cropColor);
+  }
+  const predicted = looseString(properties.predicted) ?? looseString(properties.crop);
+  if (predicted === null) return null;
+  const cropSummary = crops.find((crop) => crop.crop === predicted);
+  return cropSummary === undefined ? null : safeCropColor(cropSummary.cropColor);
+}
+
+function mlCountsLine(ml: MlClusterResult, crops: readonly MlCropSummary[]): string {
+  const start = safeDate(ml.seasonWindow.start);
+  const end = safeDate(ml.seasonWindow.end);
+  const season = start !== null && end !== null ? ` over the Rabi season ${start} to ${end}` : '';
+  return (
+    `${String(mlFieldCount(ml))} fields delineated · ${String(crops.length)} crops · ` +
+    `${String(ml.clusters.length)} clusters${season}.`
+  );
+}
+
+function mlLegendHtml(crops: readonly MlCropSummary[]): string {
+  if (crops.length === 0) return '';
+  const items = crops
+    .map((crop) => {
+      const area =
+        crop.areaHa !== null && Number.isFinite(crop.areaHa)
+          ? ` · ${formatNumber(crop.areaHa, 1)} ha`
+          : '';
+      return (
+        `<li><span class="swatch" style="background:${safeCropColor(crop.cropColor)}"></span>` +
+        `${escapeHtml(crop.crop)} (${String(crop.farms)} ${crop.farms === 1 ? 'field' : 'fields'}${area})</li>`
+      );
+    })
+    .join('');
+  return `<ul class="guide" aria-label="Crops">${items}</ul>`;
+}
+
+function mlMapBody(ml: MlClusterResult): string {
+  const crops = mlCropSummaries(ml);
+  const svg = mlFieldsSvg(
+    ml.geojson.features,
+    (feature) => mlFillOf(ml, crops, feature),
+    escapeHtml('ML delineated fields coloured by identified crop'),
+  );
+  return (
+    `<h2 class="band">${escapeHtml(ML_MAP_TITLE)}${ARCS}</h2>` +
+    `<p class="lead">${escapeHtml(mlCountsLine(ml, crops))}</p>` +
+    `<div class="card map-card">${svg ?? '<div class="empty">No delineated field boundaries to draw.</div>'}</div>` +
+    mlLegendHtml(crops)
+  );
+}
+
+/** Preferred display order for the season indices; any other keys follow alphabetically. */
+const ML_INDEX_ORDER = [
+  'NDVI_peak',
+  'NDVI_mean',
+  'EVI_mean',
+  'NDMI_mean',
+  'NDRE_mean',
+  'SAVI_mean',
+  'GNDVI_mean',
+  'VV_mean',
+  'VH_mean',
+] as const;
+
+function mlPct(value: number): string {
+  return Number.isFinite(value) ? `${String(Math.round(value * 100))}%` : NO_VALUE;
+}
+
+function mlClustersTable(ml: MlClusterResult): string {
+  if (ml.clusters.length === 0) return '<p class="muted">No clusters in this result.</p>';
+  const rows = withOtherLast(ml.clusters)
+    .map(
+      (cluster) =>
+        `<tr>${td(cluster.id)}${td(cluster.crop)}${td(String(cluster.farms), 'num')}` +
+        td(Number.isFinite(cluster.areaHa) ? formatNumber(cluster.areaHa, 1) : NO_VALUE, 'num') +
+        `${td(mlPct(cluster.agreementShare), 'num')}${td(mlPct(cluster.meanConfidence), 'num')}</tr>`,
+    )
+    .join('');
+  return (
+    '<div class="xscroll"><table><thead><tr>' +
+    `${th('Cluster')}${th('Crop')}${th('Farms', 'num')}${th('Area ha', 'num')}` +
+    `${th('Agreement', 'num')}${th('Mean conf.', 'num')}` +
+    `</tr></thead><tbody>${rows}</tbody></table></div>`
+  );
+}
+
+/** Every index key any crop carries: the known season indices first, the rest alphabetically. */
+function mlIndexKeys(crops: readonly MlCropSummary[]): string[] {
+  const present = new Set<string>();
+  for (const crop of crops) for (const key of Object.keys(crop.indices)) present.add(key);
+  const known = ML_INDEX_ORDER.filter((key) => present.has(key));
+  const rest = [...present]
+    .filter((key) => !(ML_INDEX_ORDER as readonly string[]).includes(key))
+    .sort();
+  return [...known, ...rest];
+}
+
+function mlCropIndicesTable(crops: readonly MlCropSummary[]): string {
+  const keys = mlIndexKeys(crops);
+  if (keys.length === 0 || crops.length === 0) return '';
+  const head = th('Index') + crops.map((crop) => th(crop.crop, 'num')).join('');
+  const rows = keys
+    .map((key) => {
+      const cells = crops
+        .map((crop) => {
+          const value = crop.indices[key];
+          return td(
+            value !== null && value !== undefined && Number.isFinite(value) ? fmtValue(value) : '—',
+            'num',
+          );
+        })
+        .join('');
+      return `<tr>${th(key)}${cells}</tr>`;
+    })
+    .join('');
+  return (
+    '<h3 class="idx">Season indices by crop</h3>' +
+    `<div class="xscroll"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`
+  );
+}
+
+function mlIndicesBody(ml: MlClusterResult): string {
+  const crops = mlCropSummaries(ml);
+  return (
+    `<h2 class="band">${escapeHtml(ML_INDICES_TITLE)}${ARCS}</h2>` +
+    `<p class="lead">${escapeHtml(mlCountsLine(ml, crops))}</p>` +
+    '<h3 class="idx">Clusters</h3>' +
+    mlClustersTable(ml) +
+    mlCropIndicesTable(crops) +
+    '<p class="muted" style="margin-top:12px">Method: ML delineation and crop identification ' +
+    'over the Rabi season from Sentinel-1 and Sentinel-2 season signatures (ensemble, one ' +
+    'cluster per identified crop). “Other” is the training-time bucket for rare crops ' +
+    '(fewer than 30 labelled fields each) and is always listed last. Per-crop indices are season summaries from the model result; a dash means ' +
+    'the result carried no value for that crop and index.</p>'
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// ML season heatmap pages
+// ---------------------------------------------------------------------------------------------
+
+function mlHeatmapTitle(heatmap: MlHeatmap): string {
+  const name = heatmap.index.trim() === '' ? 'Heatmap' : heatmap.index;
+  return `${name} — season heatmap`;
+}
+
+/** A stable, unique page id for one heatmap (`ml-heatmap-ndvi`, `-2` on a clash). */
+function mlHeatmapPageId(heatmap: MlHeatmap, ordinal: number, used: Set<string>): string {
+  const slug = heatmap.index
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, '-')
+    .replaceAll(/^-+|-+$/g, '');
+  const base = `ml-heatmap-${slug === '' ? String(ordinal + 1) : slug}`;
+  let id = base;
+  let suffix = 2;
+  while (used.has(id)) {
+    id = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  used.add(id);
+  return id;
+}
+
+/**
+ * The heatmap PNG as an `<img src>`, or null. Accepts a PNG data URL (validated like
+ * `safeMapImage`) or the backend's plain base64, which gains the `data:` prefix here.
+ */
+function safeHeatmapImage(png: string | null | undefined): string | null {
+  if (typeof png !== 'string') return null;
+  const value = png.trim();
+  if (value === '') return null;
+  if (value.startsWith(PNG_PREFIX)) return safeMapImage(value);
+  if (value.startsWith('data:')) return null;
+  return /^[A-Za-z0-9+/=]+$/.test(value) ? pngDataUrl(value) : null;
+}
+
+function mlHeatmapStat(value: number | null): string {
+  return value !== null && Number.isFinite(value) ? fmtValue(value) : '—';
+}
+
+/** `Season 2025-09-01 to 2026-04-30` from the ML result's window; '' when it carries neither date. */
+function mlHeatmapSeasonLine(ml: MlClusterResult | null | undefined): string {
+  if (ml == null) return '';
+  const fallback = (raw: string): string => {
+    const trimmed = raw.trim();
+    return safeDate(trimmed) ?? trimmed;
+  };
+  const start = fallback(ml.seasonWindow.start);
+  const end = fallback(ml.seasonWindow.end);
+  if (start !== '' && end !== '') return `Season ${start} to ${end}`;
+  if (start !== '') return `Season from ${start}`;
+  if (end !== '') return `Season to ${end}`;
+  return '';
+}
+
+function mlHeatmapBody(heatmap: MlHeatmap, ml: MlClusterResult | null | undefined): string {
+  const title = mlHeatmapTitle(heatmap);
+  const image = safeHeatmapImage(heatmap.png);
+  const label = heatmap.index.trim() === '' ? 'Season' : heatmap.index;
+  const imageHtml =
+    image === null
+      ? '<div class="empty">No heatmap image for this index.</div>'
+      : `<img class="photo" src="${escapeHtml(image)}" alt="${escapeHtml(`${label} season heatmap`)}">`;
+  const season = mlHeatmapSeasonLine(ml);
+  const seasonHtml = season === '' ? '' : `<p class="lead">${escapeHtml(season)}</p>`;
+  const stats =
+    `Mean ${mlHeatmapStat(heatmap.mean)} · Min ${mlHeatmapStat(heatmap.vmin)} · ` +
+    `Max ${mlHeatmapStat(heatmap.vmax)}`;
+  return (
+    `<h2 class="band">${escapeHtml(title)}${ARCS}</h2>` +
+    seasonHtml +
+    `<p class="muted">${escapeHtml(stats)}</p>` +
+    `<div class="card map-card">${imageHtml}</div>`
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
 // Cover
 // ---------------------------------------------------------------------------------------------
 
@@ -989,8 +1264,10 @@ function pageHead(number: number, total: number): string {
 
 /**
  * A self-contained HTML report laid out as A4 pages: a cover with the field details and contents,
- * a field summary, one page per satellite index (radar, crop health, irrigation), the recommended
- * actions, and every parameter and cell value as an appendix.
+ * then — when an ML result is present — the ML delineated-fields map, the ML indices and one
+ * page per ML season heatmap, and after those the field summary, one page per satellite index
+ * (radar, crop health, irrigation), the recommended actions, and every parameter and cell
+ * value as an appendix. Without an ML result the order is exactly that appendix sequence.
  */
 export function buildHtmlReport(input: ReportInput): string {
   const { cells, request } = input;
@@ -1016,7 +1293,28 @@ export function buildHtmlReport(input: ReportInput): string {
     formatArea,
   };
 
-  const pages: Page[] = [{ id: 'summary', html: summaryBody(ctx, stats) }];
+  // ML pages come first, immediately after the cover: delineated-fields map, indices, then
+  // one page per season heatmap. Page numbers (and the contents below) are derived from this
+  // list, so they follow the new order automatically.
+  const heatmaps = input.mlHeatmaps ?? [];
+  const usedHeatmapIds = new Set<string>();
+  const heatmapPages = heatmaps.map((heatmap, ordinal) => ({
+    id: mlHeatmapPageId(heatmap, ordinal, usedHeatmapIds),
+    title: mlHeatmapTitle(heatmap),
+    heatmap,
+  }));
+  const pages: Page[] = [];
+  if (input.mlResult != null) {
+    pages.push({ id: ML_MAP_PAGE_ID, html: mlMapBody(input.mlResult) });
+    pages.push({ id: ML_INDICES_PAGE_ID, html: mlIndicesBody(input.mlResult) });
+  }
+  for (const heatmapPage of heatmapPages) {
+    pages.push({
+      id: heatmapPage.id,
+      html: mlHeatmapBody(heatmapPage.heatmap, input.mlResult),
+    });
+  }
+  pages.push({ id: 'summary', html: summaryBody(ctx, stats) });
   const subsOf = new Map<string, readonly { title: string; id: string }[]>();
   const titleOf = new Map<string, string>();
   const addExtra = (id: string, title: string, html: string | null): void => {
@@ -1065,6 +1363,23 @@ export function buildHtmlReport(input: ReportInput): string {
     return [{ title, id, page, subs: (subsOf.get(id) ?? []).map((sub) => ({ ...sub, page })) }];
   };
   const toc: TocEntry[] = [
+    ...(input.mlResult == null
+      ? []
+      : [
+          { title: ML_MAP_TITLE, id: ML_MAP_PAGE_ID, page: numberOf(ML_MAP_PAGE_ID), subs: [] },
+          {
+            title: ML_INDICES_TITLE,
+            id: ML_INDICES_PAGE_ID,
+            page: numberOf(ML_INDICES_PAGE_ID),
+            subs: [],
+          },
+        ]),
+    ...heatmapPages.map((heatmapPage) => ({
+      title: heatmapPage.title,
+      id: heatmapPage.id,
+      page: numberOf(heatmapPage.id),
+      subs: [],
+    })),
     {
       title: 'Field summary',
       id: 'summary',

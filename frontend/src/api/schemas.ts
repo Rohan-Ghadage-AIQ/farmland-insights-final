@@ -392,6 +392,19 @@ export const mlClusterResultSchema = z.object({
       }),
     )
     .default([]),
+  // Per-crop roll-up (farms, area, season indices); [] from servers that predate it, in which
+  // case consumers aggregate `predictions` themselves (see features/results/ml-crops.ts).
+  crops: z
+    .array(
+      z.object({
+        crop: z.string().default(''),
+        cropColor: z.string().nullable().default(null),
+        farms: z.number().default(0),
+        areaHa: z.number().default(0),
+        indices: z.record(z.string(), z.number().nullable()).default({}),
+      }),
+    )
+    .default([]),
   predictions: z
     .array(
       z.object({
@@ -415,3 +428,30 @@ export const mlClusterResultSchema = z.object({
 
 export type FarmCollection = z.output<typeof farmCollectionSchema>;
 export type MlClusterResult = z.output<typeof mlClusterResultSchema>;
+
+/* ── ML season heatmaps (/api/v1/ml/heatmaps) ──
+   Tolerant like the other ML schemas: a missing or malformed field degrades
+   to '' / null / [] instead of rejecting the whole response, so the report
+   can still render the heatmaps that did arrive. */
+
+export const mlHeatmapSchema = z.object({
+  index: z.string().default('').catch(''),
+  png: z.string().default('').catch(''),
+  vmin: z.number().nullable().default(null).catch(null),
+  vmax: z.number().nullable().default(null).catch(null),
+  mean: z.number().nullable().default(null).catch(null),
+});
+
+export const mlHeatmapsSchema = z.object({
+  heatmaps: z.array(mlHeatmapSchema).default([]).catch([]),
+  seasonWindow: z
+    .object({
+      start: z.string().default('').catch(''),
+      end: z.string().default('').catch(''),
+    })
+    .default({ start: '', end: '' })
+    .catch({ start: '', end: '' }),
+});
+
+export type MlHeatmap = z.output<typeof mlHeatmapSchema>;
+export type MlHeatmapsResult = z.output<typeof mlHeatmapsSchema>;

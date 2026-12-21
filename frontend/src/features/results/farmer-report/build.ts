@@ -1,9 +1,12 @@
+import type { MlClusterResult } from '@/api';
+import { mlCropSummaries, mlFieldCount, safeCropColor } from '../ml-crops';
 import type { Rated, SummaryModel, TodoItem } from '../summary-report/model';
 import type { FieldMaps } from './layers';
 import type {
   ActionIcon,
   FarmerAction,
   FarmerMap,
+  FarmerMlSection,
   FarmerTile,
   FarmerDay,
   FarmerReportModel,
@@ -433,10 +436,31 @@ export const NO_CROP_PICTURE =
 
 const NO_MAPS: FieldMaps = { health: null, water: null, change: null };
 
+/** The ML crop-identification section, or null when no ML identification ran. */
+export function buildFarmerMlSection(
+  mlResult: MlClusterResult | null | undefined,
+): FarmerMlSection | null {
+  if (mlResult === null || mlResult === undefined) return null;
+  const summaries = mlCropSummaries(mlResult);
+  if (summaries.length === 0) return null;
+  const crops = summaries.map((s) => ({
+    crop: s.crop,
+    color: safeCropColor(s.cropColor),
+    farms: s.farms,
+    acres: s.areaHa !== null ? `about ${String(Math.round(s.areaHa * ACRES_PER_HA))} acres` : null,
+  }));
+  return {
+    fields: mlFieldCount(mlResult),
+    crops,
+    otherNote: crops.some((c) => c.crop === 'Other'),
+  };
+}
+
 /** The farmer report's content, in simple words, from the detailed summary model. */
 export function buildFarmerModel(
   model: SummaryModel,
   maps: FieldMaps = NO_MAPS,
+  ml: FarmerMlSection | null = null,
 ): FarmerReportModel {
   const h = model.header;
   const crop = commonName(h.crop) ?? commonName(h.cropCategory);
@@ -497,6 +521,7 @@ export function buildFarmerModel(
   const actions = jobs;
 
   return {
+    ml,
     tiles: [
       {
         id: 'crop',

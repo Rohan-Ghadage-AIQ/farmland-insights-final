@@ -41,6 +41,7 @@ const RESULT: MlClusterResult = {
       indices: { NDVI_peak: 0.66, NDVI_mean: null },
     },
   ],
+  crops: [],
   predictions: [
     {
       field_id: 'F1',
@@ -76,7 +77,7 @@ describe('buildClusterReport', () => {
     expect(html).toContain('71%');
     expect(html).toContain('Barley');
     expect(html).toContain('hybrid');
-    expect(html).toContain('signature clusters');
+    expect(html).toContain('one cluster per identified crop');
     expect((html.match(/<main/g) ?? []).length).toBe(1);
   });
 

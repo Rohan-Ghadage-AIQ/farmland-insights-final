@@ -303,7 +303,7 @@ def test_delineate_identify_endpoint(fake_bundle, monkeypatch: pytest.MonkeyPatc
     assert response.status_code == 200, response.text
     data = response.json()
     assert set(data.keys()) == {"seasonWindow", "membersUsed", "modelKind",
-                                "clusters", "predictions", "geojson"}
+                                "clusters", "crops", "predictions", "geojson"}
     assert sum(c["farms"] for c in data["clusters"]) == 6
     assert len(data["geojson"]["features"]) == 6
     for feat in data["geojson"]["features"]:

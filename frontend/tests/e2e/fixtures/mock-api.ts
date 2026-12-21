@@ -130,12 +130,20 @@ export async function mockSatelliteDates(
   await page.route('**/api/v1/satellite-dates', (route) => route.fulfill({ json: { dates } }));
 }
 
+/** Mocks the HTML-to-PDF renderer: any report HTML comes back as PDF bytes. */
+export async function mockRenderPdf(page: Page): Promise<void> {
+  await page.route('**/api/v1/reports/render-pdf', (route) =>
+    route.fulfill({ body: '%PDF-1.4 mock-report', contentType: 'application/pdf' }),
+  );
+}
+
 /** Mocks everything the happy path's "sign in -> analyze" flow calls, before `page.goto('/')`. */
 export async function mockHappyPath(page: Page): Promise<void> {
   await mockHealth(page);
   await mockAuth(page);
   await mockSatelliteDates(page);
   await mockAnalyze(page);
+  await mockRenderPdf(page);
 }
 
 /**

@@ -17,7 +17,7 @@ os.environ.pop("PROJ_LIB", None)  # stale system PROJ breaks pyproj transforms; 
 from fastapi import FastAPI  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
-from app.api.endpoints import analysis, forecast, history, ml_crop  # noqa: E402
+from app.api.endpoints import analysis, forecast, history, ml_crop, reports  # noqa: E402
 from app.auth import require_authenticated_user  # noqa: E402
 from app.config import get_settings  # noqa: E402
 
@@ -29,6 +29,7 @@ app.include_router(analysis.router, prefix="/api/v1")
 app.include_router(forecast.router, prefix="/api/v1")
 app.include_router(history.router, prefix="/api/v1")
 app.include_router(ml_crop.router, prefix="/api/v1")
+app.include_router(reports.router, prefix="/api/v1")
 
 
 @app.on_event("startup")

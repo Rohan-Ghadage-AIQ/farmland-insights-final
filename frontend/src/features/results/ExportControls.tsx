@@ -9,16 +9,17 @@ import {
   type PaletteMode,
   type StageFields,
 } from '@/domain';
-import { endpoints, type ForecastResponse } from '@/api';
+import { endpoints, type ForecastResponse, type MlClusterResult, type MlHeatmap } from '@/api';
 import { Button, Tooltip, useToast, type ToastTone } from '@/components/ui';
 import { DisclosureSection } from './DisclosureSection';
 import { downloadDataUrl, downloadText } from './download';
+import { downloadReportPdf } from './download-pdf';
 import { buildMlReport, mlReportFilename } from './ml-report';
 import { buildHtmlReport, reportFilename, type ReportInput, type ReportLegend } from './report';
 import { buildSummaryReport, summaryReportFilename } from './summary-report';
 import { buildFarmerReport, farmerReportFilename } from './farmer-report';
 
-/** What the HTML report needs beyond the results themselves. */
+/** What the HTML report (downloaded as a PDF) needs beyond the results themselves. */
 export interface ReportSource {
   /** The inputs the shown result was computed from. */
   readonly request?: FarmAnalysisRequest | null | undefined;
@@ -49,6 +50,16 @@ export interface ExportControlsProps {
   readonly report?: ReportSource | undefined;
   /** The 7-day forecast from `POST /forecast`; the report has no weather page without it. */
   readonly forecast?: ForecastResponse | null | undefined;
+  /** The ML delineation result from the panel card; the reports gain their ML pages with it. */
+  readonly mlResult?: MlClusterResult | null | undefined;
+  /**
+   * Awaits the panel's in-flight ML run, when one is running, and resolves to its result
+   * (`null` when none is running, it failed, or it was superseded). Downloads await this
+   * (only while `mlResult` is still null) so clicking a download mid-run waits for the
+   * fresh result instead of silently omitting the ML pages. Optional: without it the
+   * exports behave exactly as before.
+   */
+  readonly awaitMlResult?: (() => Promise<MlClusterResult | null>) | undefined;
   /** Colours of the report's colour-scale maps. Defaults to the standard palette. */
   readonly paletteMode?: PaletteMode | undefined;
   readonly filenamePrefix?: string;
@@ -97,9 +108,9 @@ function DownloadRow({
 }
 
 /**
- * Downloads for the analysis: two clear reports, the short "Download summary (2 pages)" first and
- * the long "Download full report" second, and the raw files (GeoJSON, CSV, a PNG of the map) folded
- * under "Other downloads". Every download says in a message whether it worked.
+ * Downloads for the analysis: two clear PDF reports, the short "Download summary (2 pages) (PDF)"
+ * first and the long "Download full report (PDF)" second, and the raw files (GeoJSON, CSV, a PNG
+ * of the map) folded under "Other downloads". Every download says in a message whether it worked.
  */
 export function ExportControls({
   response,
@@ -107,11 +118,14 @@ export function ExportControls({
   exportMapPng,
   report,
   forecast,
+  mlResult,
+  awaitMlResult,
   paletteMode,
   filenamePrefix = 'farmland-analysis',
 }: ExportControlsProps) {
   const hasCells = cells.length > 0;
   const [busy, setBusy] = useState(false);
+  const [waitingForMl, setWaitingForMl] = useState(false);
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [farmerBusy, setFarmerBusy] = useState(false);
   const [mlBusy, setMlBusy] = useState(false);
@@ -146,8 +160,30 @@ export function ExportControls({
     }
   };
 
-  /** Everything both reports are built from; only the long one adds the captured map picture. */
-  const reportInput = (generatedAt: Date, mapImage?: string | null): ReportInput => ({
+  /**
+   * The ML result a download should build with: the panel-held `mlResult` when there is
+   * one, otherwise the result of the ML run still in flight (awaited via `awaitMlResult`),
+   * otherwise `null`. `mlResult` may be intentionally `null` after a farm/period change
+   * while an old run promise still exists — that is safe to await: the panel clears its
+   * run ref on the signature change, and a superseded card run resolves `null`. A rejected
+   * await (a failed run surfaces its own error in the card) resolves `null` here too, so a
+   * download never throws just because identification failed.
+   */
+  const resolveMlResult = async (): Promise<MlClusterResult | null> =>
+    mlResult ?? (awaitMlResult === undefined ? null : await awaitMlResult().catch(() => null));
+
+  /**
+   * Everything the reports are built from; only the long one adds the captured map picture
+   * (and, when an ML result is present, the season heatmaps fetched for it). `mlOverride`
+   * is the freshly-awaited ML result for a download clicked mid-run; when given (including
+   * `null`) it replaces the closure `mlResult`.
+   */
+  const reportInput = (
+    generatedAt: Date,
+    mapImage?: string | null,
+    mlHeatmaps?: readonly MlHeatmap[] | null,
+    mlOverride?: MlClusterResult | null,
+  ): ReportInput => ({
     cells,
     request: report?.request,
     cropName: report?.cropName,
@@ -166,12 +202,17 @@ export function ExportControls({
     history: response.history,
     terrain: response.terrain,
     forecast,
+    mlResult: mlOverride !== undefined ? mlOverride : mlResult,
+    ...(mlHeatmaps === undefined ? {} : { mlHeatmaps }),
     paletteMode,
     generatedAt,
   });
 
   const exportReport = async (): Promise<void> => {
     setBusy(true);
+    // Only label the wait when a download will actually await an in-flight run: with a
+    // panel-held result (or no run plumbing at all) the existing busy labels apply.
+    setWaitingForMl(mlResult == null && awaitMlResult !== undefined);
     setInlineNotice(null);
     let mapImage: string | null = null;
     let mapFailed = false;
@@ -185,7 +226,31 @@ export function ExportControls({
     const generatedAt = new Date();
     const filename = reportFilename(report?.request, generatedAt);
     try {
-      downloadText(buildHtmlReport(reportInput(generatedAt, mapImage)), filename, 'text/html');
+      // A download clicked while the automatic/manual ML run is still in flight waits for
+      // that run first, then builds WITH its fresh result (and heatmaps fetched for it)
+      // instead of silently omitting the ML pages. A failed/superseded run resolves
+      // `null` here, so the report still downloads — without ML pages.
+      const effectiveMl = await resolveMlResult();
+      setWaitingForMl(false);
+      // With an ML result, fetch its season heatmaps first (fail-soft: [] on any error, so
+      // the report still downloads without heatmap pages) and only then build the HTML.
+      let mlHeatmaps: readonly MlHeatmap[] = [];
+      if (effectiveMl != null) {
+        try {
+          mlHeatmaps = (
+            await endpoints.mlHeatmaps(report?.farm, {
+              seasonStart: effectiveMl.seasonWindow.start,
+              seasonEnd: effectiveMl.seasonWindow.end,
+            })
+          ).heatmaps;
+        } catch {
+          mlHeatmaps = [];
+        }
+      }
+      await downloadReportPdf(
+        buildHtmlReport(reportInput(generatedAt, mapImage, mlHeatmaps, effectiveMl)),
+        filename,
+      );
       notify(
         mapFailed
           ? {
@@ -203,6 +268,7 @@ export function ExportControls({
         description: RETRY_HINT,
       });
     } finally {
+      setWaitingForMl(false);
       setBusy(false);
     }
   };
@@ -218,7 +284,14 @@ export function ExportControls({
     const generatedAt = new Date();
     const filename = summaryReportFilename(report?.request, generatedAt);
     try {
-      downloadText(buildSummaryReport(reportInput(generatedAt)), filename, 'text/html');
+      // Same mid-run wait as the full report: a summary clicked while identification is
+      // still running waits for it, so its ML line appears; a failed run resolves `null`
+      // and the summary downloads without it.
+      const effectiveMl = await resolveMlResult();
+      await downloadReportPdf(
+        buildSummaryReport(reportInput(generatedAt, undefined, undefined, effectiveMl)),
+        filename,
+      );
       notify({ tone: 'success', title: 'Summary downloaded', description: filename });
     } catch {
       notify({
@@ -241,7 +314,7 @@ export function ExportControls({
     const generatedAt = new Date();
     const filename = farmerReportFilename(report?.request, generatedAt);
     try {
-      downloadText(buildFarmerReport(reportInput(generatedAt)), filename, 'text/html');
+      await downloadReportPdf(buildFarmerReport(reportInput(generatedAt)), filename);
       notify({ tone: 'success', title: 'Farmer report downloaded', description: filename });
     } catch {
       notify({
@@ -278,7 +351,7 @@ export function ExportControls({
       identificationError = 'no field boundary available';
     }
     try {
-      downloadText(
+      await downloadReportPdf(
         buildMlReport({
           prediction,
           identificationError,
@@ -288,7 +361,6 @@ export function ExportControls({
           generatedAt,
         }),
         filename,
-        'text/html',
       );
       const top = prediction?.predictions[0];
       if (top) {
@@ -320,7 +392,7 @@ export function ExportControls({
 
       <DownloadRow
         descriptionId="download-summary-hint"
-        description="The short version: how the field is doing and what to do first. Open it, print it or send it on."
+        description="The short version: how the field is doing and what to do first. Open it, print it or send it on. Downloads as a PDF."
       >
         <Button
           variant="primary"
@@ -332,13 +404,13 @@ export function ExportControls({
             void exportSummary();
           }}
         >
-          {summaryBusy ? 'Preparing summary…' : 'Download summary (2 pages)'}
+          {summaryBusy ? 'Preparing summary…' : 'Download summary (2 pages) (PDF)'}
         </Button>
       </DownloadRow>
 
       <DownloadRow
         descriptionId="download-farmer-hint"
-        description="Simple 2-page report for the farmer: field condition, what to do, weather."
+        description="Simple 2-page report for the farmer: field condition, what to do, weather. Downloads as a PDF."
       >
         <Button
           variant="secondary"
@@ -350,13 +422,13 @@ export function ExportControls({
             void exportFarmer();
           }}
         >
-          {farmerBusy ? 'Preparing farmer report…' : 'Download farmer report'}
+          {farmerBusy ? 'Preparing farmer report…' : 'Download farmer report (PDF)'}
         </Button>
       </DownloadRow>
 
       <DownloadRow
         descriptionId="download-report-hint"
-        description="Every detail: all scores, every index, every cell and the pictures. Many pages."
+        description="Every detail: all scores, every index, every cell and the pictures. Many pages. Downloads as a PDF; with ML heatmaps it may take a few minutes."
       >
         <Button
           variant="secondary"
@@ -368,13 +440,19 @@ export function ExportControls({
             void exportReport();
           }}
         >
-          {busy ? 'Preparing report…' : 'Download full report'}
+          {waitingForMl
+            ? 'Waiting for crop identification…'
+            : busy
+              ? mlResult != null
+                ? 'Preparing report… (heatmaps may take a few minutes)'
+                : 'Preparing report…'
+              : 'Download full report (PDF)'}
         </Button>
       </DownloadRow>
 
       <DownloadRow
         descriptionId="download-ml-report-hint"
-        description="One page: the crop type identified by the ML model for this field, with its confidence."
+        description="One page: the crop type identified by the ML model for this field, with its confidence. Downloads as a PDF."
       >
         <Button
           variant="secondary"
@@ -386,7 +464,7 @@ export function ExportControls({
             void exportMlReport();
           }}
         >
-          {mlBusy ? 'Preparing ML report…' : 'Download ML crop report'}
+          {mlBusy ? 'Preparing ML report…' : 'Download ML crop report (PDF)'}
         </Button>
         <Button
           variant="secondary"
