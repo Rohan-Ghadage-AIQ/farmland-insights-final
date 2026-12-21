@@ -694,6 +694,83 @@ def test_cluster_geojson_cache(fake_bundle, monkeypatch: pytest.MonkeyPatch) -> 
     assert len(counter) == 1, "second identical request should hit the result cache"
 
 
+class _FakeEeForInitialize:
+    """Minimal ee double for croptype.gee_extract.initialize branch tests."""
+
+    def __init__(self, fail_first_initialize: bool = False) -> None:
+        self.calls: list[tuple[str, object]] = []
+        self.service_accounts: list[tuple[str, str]] = []
+        self.fail_first_initialize = fail_first_initialize
+        self._initialize_count = 0
+
+    def ServiceAccountCredentials(self, email: str, key_file: str):  # noqa: N802 - ee API name
+        self.service_accounts.append((email, key_file))
+        return ("service-account-creds", email, key_file)
+
+    def Initialize(self, credentials=None, project=None) -> None:  # noqa: N802 - ee API name
+        self._initialize_count += 1
+        self.calls.append(("Initialize", (credentials, project)))
+        if self.fail_first_initialize and self._initialize_count == 1:
+            raise RuntimeError("no stored credentials")
+
+    def Authenticate(self) -> None:  # noqa: N802 - ee API name
+        self.calls.append(("Authenticate", None))
+
+
+def _vendored_gee_extract():
+    service._ensure_vendor_path()
+    import croptype.gee_extract as gx
+
+    return gx
+
+
+def test_gee_initialize_uses_service_account_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    gx = _vendored_gee_extract()
+    fake = _FakeEeForInitialize()
+    monkeypatch.setattr(gx, "ee", fake)
+    monkeypatch.setenv("GEE_SERVICE_ACCOUNT_EMAIL", "farmland-ee@job-portal-464909.iam.gserviceaccount.com")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", r"C:\keys\farmland-ee.json")
+
+    gx.initialize("job-portal-464909")
+
+    assert fake.service_accounts == [
+        ("farmland-ee@job-portal-464909.iam.gserviceaccount.com", r"C:\keys\farmland-ee.json")
+    ]
+    assert fake.calls == [
+        ("Initialize", (("service-account-creds",
+                          "farmland-ee@job-portal-464909.iam.gserviceaccount.com",
+                          r"C:\keys\farmland-ee.json"), "job-portal-464909"))
+    ]
+
+
+def test_gee_initialize_falls_back_to_stored_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    gx = _vendored_gee_extract()
+    fake = _FakeEeForInitialize()
+    monkeypatch.setattr(gx, "ee", fake)
+    for name in ("GEE_SERVICE_ACCOUNT_EMAIL", "EE_SERVICE_ACCOUNT_EMAIL",
+                 "GOOGLE_APPLICATION_CREDENTIALS", "GEE_SERVICE_ACCOUNT_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    gx.initialize("job-portal-464909")
+
+    assert fake.service_accounts == []
+    assert fake.calls == [("Initialize", (None, "job-portal-464909"))]
+
+
+def test_gee_initialize_authenticates_when_stored_credentials_missing(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    gx = _vendored_gee_extract()
+    fake = _FakeEeForInitialize(fail_first_initialize=True)
+    monkeypatch.setattr(gx, "ee", fake)
+    for name in ("GEE_SERVICE_ACCOUNT_EMAIL", "EE_SERVICE_ACCOUNT_EMAIL",
+                 "GOOGLE_APPLICATION_CREDENTIALS", "GEE_SERVICE_ACCOUNT_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    gx.initialize("job-portal-464909")
+
+    assert [name for name, _ in fake.calls] == ["Initialize", "Authenticate", "Initialize"]
+
+
 def test_cluster_geojson_bad_season_window(fake_bundle, monkeypatch: pytest.MonkeyPatch) -> None:
     _install_fake_gee(monkeypatch)
     payload = {"geojson": _six_farms(), "seasonStart": "2025-09-01", "seasonEnd": "2025-12-01"}

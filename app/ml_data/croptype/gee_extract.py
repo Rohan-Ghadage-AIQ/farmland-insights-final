@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -40,6 +41,17 @@ except ImportError:  # keeps the rest of the package importable without GEE
 def initialize(project: str | None):
     if ee is None:
         raise ImportError("pip install earthengine-api")
+    # Service-account key (non-interactive, for servers/office PCs where nobody
+    # can sign in with a Google account): set GEE_SERVICE_ACCOUNT_EMAIL to the
+    # service account's email and GOOGLE_APPLICATION_CREDENTIALS to its key JSON.
+    sa_email = os.environ.get("GEE_SERVICE_ACCOUNT_EMAIL") or os.environ.get(
+        "EE_SERVICE_ACCOUNT_EMAIL")
+    sa_key = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or os.environ.get(
+        "GEE_SERVICE_ACCOUNT_KEY")
+    if sa_email and sa_key:
+        credentials = ee.ServiceAccountCredentials(sa_email, sa_key)
+        ee.Initialize(credentials, project=project)
+        return
     try:
         ee.Initialize(project=project)
     except Exception:
