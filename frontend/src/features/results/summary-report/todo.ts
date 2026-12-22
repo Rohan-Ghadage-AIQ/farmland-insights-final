@@ -382,8 +382,7 @@ function draftOf(group: Group, ctx: Context): Draft {
     when = 'today';
   } else if (group.category === 'irrigate') {
     if (facts.hold) {
-      const until = facts.holdUntil === null ? '' : ` (${dateLabel(facts.holdUntil)})`;
-      plain = `Hold irrigation until after the rain${until}; then check the soil by hand before irrigating`;
+      plain = 'Hold irrigation till rain ends. Then check soil by hand.';
       when = 'today';
       weatherDriven = true;
       caveat = false;

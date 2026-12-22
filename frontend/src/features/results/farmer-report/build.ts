@@ -16,19 +16,12 @@ import type {
 
 export const MAX_ACTIONS = 3;
 export const MAX_ADVICE_LINES = 3;
-const MAX_ACTION_WORDS = 14;
+const MAX_ACTION_WORDS = 12;
 const MAX_SPRAY_DAYS = 3;
 /** Daily rain (mm) from which a day is not suggested for spraying. */
 const RAINY_DAY_MM = 1;
 const WINDY_KMH = 20;
 const ACRES_PER_HA = 2.47;
-
-export const KISAN_CALL_CENTRE = '1800-180-1551';
-export const REMEMBER_LINES: readonly string[] = [
-  'The satellite shows where to look. Your eyes decide.',
-  'It cannot name a disease or pest.',
-  `Doubt? Call your KVK or Kisan Call Centre ${KISAN_CALL_CENTRE} (free, 6 am to 10 pm).`,
-];
 
 const STATUS: Readonly<Record<FarmerStatus['word'], FarmerStatus>> = {
   Good: { word: 'Good', tone: 'good' },
@@ -158,12 +151,16 @@ function statusSentences(status: FarmerStatus): string[] {
 export function shortAction(action: string): string {
   const firstSentence = action.replace(/\s*\([^)]*\)/g, '').split(/(?<=[.!?])\s/)[0] ?? action;
   const clean = firstSentence
+    .replace(/when\s+\d+(?:\.\d+)?%\s+of[^.]*?\bis used\b/gi, 'when much usable soil water is used')
+    .replace(/\d+(?:\.\d+)?\s*%/g, '')
     .replace(/\b\d+(\.\d+)?\s*(kg|g|l|ml)\b[^,.;]*/gi, '')
+    .replace(/\d+\.\d+/g, (match) => String(Math.round(parseFloat(match))))
     .replace(/\s+in the flagged (zones|areas|parts)\b/gi, '')
     .replace(/,\s*best on\b.*$/i, '')
     .replace(/[.!?]+$/, '')
+    .replace(/\s+/g, ' ')
     .trim();
-  if (clean === '') return firstSentence.replace(/[.!?]+$/, '').trim() || action.trim();
+  if (clean === '') return 'Ask KVK for the right feed amount.';
   if (words(clean).length <= MAX_ACTION_WORDS) return clean;
   const head = (clean.split(',')[0] ?? clean).trim();
   return words(head).length <= MAX_ACTION_WORDS ? head : capWords(head, MAX_ACTION_WORDS);
@@ -173,8 +170,11 @@ const capital = (text: string): string => text.charAt(0).toUpperCase() + text.sl
 
 /** "About 1 in 4 of the field, mostly the north-east part" -> "North-east part". */
 export function shortWhere(where: string): string {
-  const mostly = /mostly (?:the )?(.+)$/i.exec(where);
-  const part = mostly?.[1] ?? where.split(',')[0] ?? where;
+  const cleaned = where
+    .replace(/\(all \d+ cells\)/gi, '')
+    .replace(/\d+ of \d+ cells?/gi, 'some parts');
+  const mostly = /mostly (?:the )?(.+)$/i.exec(cleaned);
+  const part = mostly?.[1] ?? cleaned.split(',')[0] ?? cleaned;
   return capWords(capital(part.replace(/\.$/, '').trim()) || 'Whole field', MAX_PLACE_WORDS);
 }
 
@@ -272,7 +272,8 @@ function buildWeather(model: SummaryModel): FarmerWeather {
     );
   }
   const irrigate = [...new Set(dayLabels(w.irrigationLine).map(shortDay))];
-  if (irrigate.length > 0) advice.push(`Irrigate only if soil is dry: ${orList(irrigate)}.`);
+  if (irrigate.length > 0)
+    advice.push(`Irrigate only if soil is dry: ${orList(irrigate.slice(0, 3))}.`);
   const spray = [
     ...new Set(
       dayLabels(w.sprayLine)
@@ -281,9 +282,7 @@ function buildWeather(model: SummaryModel): FarmerWeather {
     ),
   ].slice(0, MAX_SPRAY_DAYS);
   if (spray.length > 0) {
-    advice.push(
-      `If you must spray: early morning, no wind, no rain for 6 hours after. Best days: ${spray.join(', ')}.`,
-    );
+    advice.push(`Spray early morning only, in calm dry weather. Best days: ${spray.join(', ')}.`);
   }
   return {
     available: true,
@@ -307,7 +306,7 @@ const shareOf = (map: FarmerMap, cls: 'a' | 'b' | 'c'): number =>
 
 const amountOf = (map: FarmerMap, cls: 'a' | 'b' | 'c'): string => {
   const entry = map.legend.find((l) => l.cls === cls);
-  return entry?.acres ?? `${String(Math.round((entry?.share ?? 0) * 100))}% of the field`;
+  return entry?.acres ?? 'some parts';
 };
 
 function rainSum(weather: FarmerWeather, days: number): number | null {
@@ -345,7 +344,7 @@ export function waterTile(map: FarmerMap | null, weather: FarmerWeather): Farmer
       ...base,
       word: 'Rain coming',
       tone: 'amber',
-      line: `${dryAmount} look dry, but about ${String(Math.round(rain3))} mm rain is due: wait, then check.`,
+      line: `${dryAmount} look dry. Rain coming: wait, then check.`,
     };
   }
   // Radar alone is a rough guide: it can say "check", never "water now".
@@ -366,6 +365,114 @@ export function waterTile(map: FarmerMap | null, weather: FarmerWeather): Farmer
         ? `${dryAmount} look dry: check soil there.`
         : 'Some parts are drying: check soil there.',
   };
+}
+
+const MAX_PAGE_INSIGHT_LINES = 3;
+
+function pageLines(candidates: readonly (string | null | undefined)[]): string[] {
+  const lines: string[] = [];
+  for (const candidate of candidates) {
+    if (lines.length >= MAX_PAGE_INSIGHT_LINES) break;
+    if (candidate === null || candidate === undefined || candidate === '') continue;
+    if (!isPlain(candidate) || lines.includes(candidate)) continue;
+    lines.push(candidate);
+  }
+  return lines;
+}
+
+function findingBand(
+  model: SummaryModel,
+  id: SummaryModel['findings'][number]['id'],
+): Rated['band'] | null {
+  const finding = model.findings.find((f) => f.id === id);
+  return finding?.available === false ? null : (finding?.rated.band ?? null);
+}
+
+function healthInsights(input: {
+  model: SummaryModel;
+  cropUnseen: boolean;
+  young: boolean;
+  status: FarmerStatus;
+  sentences: readonly string[];
+  cropLine: string;
+}): string[] {
+  const zone = input.model.map.zones[0] ?? null;
+  const zoneName = zone?.name.trim() ?? '';
+  const zoneLine =
+    zone !== null && zoneName !== '' && words(zoneName).length <= 4
+      ? `Walk ${zoneName} first: look for yellow or thin crop.`
+      : null;
+  const firstSentence = input.sentences[0] ?? '';
+  const line1 = input.cropUnseen
+    ? 'Satellite could not see your crop clearly.'
+    : isPlain(input.cropLine)
+      ? input.cropLine
+      : isPlain(firstSentence)
+        ? firstSentence
+        : statusSentences(input.status)[0];
+  const line2 = input.cropUnseen
+    ? 'Walk the field and check it yourself.'
+    : input.young
+      ? (input.sentences[1] ?? statusSentences(input.status)[1] ?? zoneLine)
+      : (zoneLine ?? 'Walk the lightest parts first.');
+  const vsUsual = findingBand(input.model, 'vs_usual');
+  const line3 =
+    vsUsual === 'bad' || vsUsual === 'medium'
+      ? 'This part is weaker than usual for this time.'
+      : null;
+  return pageLines([line1, line2, line3]);
+}
+
+function soilInsights(soil: FarmerMap | null): string[] {
+  if (soil === null) {
+    return pageLines([
+      'Satellite could not check soil wetness clearly.',
+      'Press soil with your hand before watering.',
+    ]);
+  }
+  const dryShare = shareOf(soil, 'c');
+  const dryingShare = shareOf(soil, 'b');
+  const seen = soil.legend.reduce((sum, l) => sum + l.share, 0);
+  const dryAcres = soil.legend.find((l) => l.cls === 'c')?.acres ?? null;
+  const amount = dryAcres === null || /\d\.\d/.test(dryAcres) ? null : amountOf(soil, 'c');
+  const dryLine =
+    seen < MIN_SEEN_FOR_WATER
+      ? 'Satellite could only see part of the soil.'
+      : dryShare >= DRY_AMBER_SHARE
+        ? amount !== null
+          ? `${capital(amount)} of soil ${amount.endsWith('acres') ? 'look' : 'looks'} dry.`
+          : dryShare >= DRY_RED_SHARE
+            ? 'Much of the soil looks dry.'
+            : 'Some soil looks dry.'
+        : dryingShare >= GETTING_DRY_AMBER_SHARE
+          ? 'Some soil is drying.'
+          : 'Soil has enough water.';
+  const marked =
+    seen >= MIN_SEEN_FOR_WATER && dryShare >= DRY_AMBER_SHARE
+      ? 'Water only marked parts, after the soil check.'
+      : null;
+  return pageLines([dryLine, 'Press soil from finger depth: if it crumbles, water.', marked]);
+}
+
+function waterInsights(model: SummaryModel, waterMap: FarmerMap | null, young: boolean): string[] {
+  const youngLine = young ? 'Young crop: bare soil can also look dry.' : null;
+  if (waterMap === null) {
+    return pageLines(['Satellite could not see leaf water clearly.', youngLine]);
+  }
+  const seen = waterMap.legend.reduce((sum, l) => sum + l.share, 0);
+  if (seen < MIN_SEEN_FOR_WATER) {
+    return pageLines(['Satellite could not see leaf water clearly.', youngLine]);
+  }
+  const band = findingBand(model, 'water');
+  const dryByMap =
+    shareOf(waterMap, 'c') >= DRY_AMBER_SHARE || shareOf(waterMap, 'b') >= GETTING_DRY_AMBER_SHARE;
+  const dryByFinding = band === 'dry' || band === 'bad' || band === 'medium';
+  const dry = dryByMap || dryByFinding;
+  return pageLines([
+    dry ? 'Crop leaves look dry in some parts.' : 'Crop leaves have enough water.',
+    dry ? 'Water only the marked parts, if soil is also dry.' : null,
+    youngLine,
+  ]);
 }
 
 /** Days after sowing for wheat's first irrigation (crown root initiation, about 3 weeks). */
@@ -398,13 +505,13 @@ export function criAction(
   };
 }
 
-/** "Frost risk on Mon, Tue: ..." when a night of 4 °C or less is forecast. */
+/** "Frost risk on Mon, Tue. ..." when a night of 4 °C or less is forecast. */
 export function frostLine(weather: FarmerWeather): string | null {
   const cold = weather.days
     .filter((d) => d.low !== null && d.low <= FROST_LOW_C)
     .map((d) => shortDay(d.label));
   if (cold.length === 0) return null;
-  return `Frost risk on ${orList([...new Set(cold)].slice(0, 3))}: a light evening irrigation protects the crop.`;
+  return `Frost risk on ${orList([...new Set(cold)].slice(0, 3))}. Light evening watering protects crop.`;
 }
 
 function weatherTile(weather: FarmerWeather): FarmerTile {
@@ -434,11 +541,18 @@ function weatherTile(weather: FarmerWeather): FarmerTile {
 export const NO_CROP_PICTURE =
   'No clear crop picture this time (cloud, or field too small). Walk the field to check.';
 
-const NO_MAPS: FieldMaps = { health: null, water: null, change: null };
+const NO_MAPS: FieldMaps = { health: null, soil: null, water: null, change: null };
 
-/** The ML crop-identification section, or null when no ML identification ran. */
+/**
+ * The ML crop-identification section, or null when no ML identification ran.
+ * `compareLine` compares the satellite's dominant crop (the first non-"Other" crop, summaries
+ * already listing "Other" last) with the crop chosen in setup (`setupCrop`, without any
+ * parenthetical); it is null when they match, when no setup crop was given, or when only
+ * "Other" was found.
+ */
 export function buildFarmerMlSection(
   mlResult: MlClusterResult | null | undefined,
+  setupCrop: string | null = null,
 ): FarmerMlSection | null {
   if (mlResult === null || mlResult === undefined) return null;
   const summaries = mlCropSummaries(mlResult);
@@ -449,11 +563,35 @@ export function buildFarmerMlSection(
     farms: s.farms,
     acres: s.areaHa !== null ? `about ${String(Math.round(s.areaHa * ACRES_PER_HA))} acres` : null,
   }));
+  const setup = commonName(setupCrop);
+  const dominant = summaries.find((s) => s.crop !== 'Other')?.crop ?? null;
+  const compareLine =
+    setup === null || dominant === null || dominant.toLowerCase() === setup.toLowerCase()
+      ? null
+      : `You chose ${setup} for checking. Satellite found ${dominant} in most parts.`;
   return {
     fields: mlFieldCount(mlResult),
     crops,
     otherNote: crops.some((c) => c.crop === 'Other'),
+    compareLine,
   };
+}
+
+/**
+ * The plain "next check" line for page 1, from the summary's next-check date/text (the summary
+ * text already starts "Next check: on or after ...", plus reasons, so the date wins when usable).
+ * Without a usable date a short plain text is reused — an existing "Next check:" prefix is not
+ * repeated — capped so the whole line stays within 12 words. Null when neither gives a plain line.
+ */
+function farmerNextCheckText(model: SummaryModel): string | null {
+  const byDate = longDate(model.nextCheck.date);
+  if (byDate !== null) return `Next check: ${byDate}`;
+  const raw: unknown = model.nextCheck.text;
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (text === '' || !isPlain(text)) return null;
+  const body = text.replace(/^next check:\s*/i, '').trim();
+  if (body === '') return null;
+  return `Next check: ${capWords(body, 9)}`;
 }
 
 /** The farmer report's content, in simple words, from the detailed summary model. */
@@ -461,6 +599,7 @@ export function buildFarmerModel(
   model: SummaryModel,
   maps: FieldMaps = NO_MAPS,
   ml: FarmerMlSection | null = null,
+  locationText: string | null = null,
 ): FarmerReportModel {
   const h = model.header;
   const crop = commonName(h.crop) ?? commonName(h.cropCategory);
@@ -519,22 +658,35 @@ export function buildFarmerModel(
     jobs = [...jobs.slice(0, urgent), irrigate, ...jobs.slice(urgent)];
   }
   const actions = jobs;
+  const finalActions = oneDoFirst(actions.slice(0, MAX_ACTIONS));
+  const cropTile: FarmerTile = {
+    id: 'crop',
+    title: 'Crop health',
+    word: status.word,
+    tone: status.tone,
+    line: capWords(sentences[0] ?? '', MAX_TILE_WORDS),
+  };
+  const soilMap: FarmerMap | null = maps.soil ?? null;
+  const pageInsights = {
+    health: healthInsights({
+      model,
+      cropUnseen,
+      young,
+      status,
+      sentences,
+      cropLine: cropTile.line,
+    }),
+    soil: soilInsights(soilMap),
+    water: waterInsights(model, maps.water, young),
+  };
 
   return {
     ml,
-    tiles: [
-      {
-        id: 'crop',
-        title: 'Crop health',
-        word: status.word,
-        tone: status.tone,
-        line: capWords(sentences[0] ?? '', MAX_TILE_WORDS),
-      },
-      water,
-      weatherTile(weather),
-    ],
+    tiles: [cropTile, water, weatherTile(weather)],
     cropUnseen,
-    maps: [maps.health, maps.water, maps.change].filter((m): m is FarmerMap => m !== null),
+    maps: [maps.health, soilMap, maps.water].filter((m): m is FarmerMap => m !== null),
+    pageInsights,
+    topAction: finalActions[0] ?? null,
     header: {
       title: 'My Field',
       crop,
@@ -546,10 +698,11 @@ export function buildFarmerModel(
     },
     status,
     sentences,
+    nextCheckText: farmerNextCheckText(model),
+    locationText,
     youngCrop: young,
-    actions: oneDoFirst(actions.slice(0, MAX_ACTIONS)),
+    actions: finalActions,
     nothingUrgentText: model.nothingUrgentText ?? 'Nothing urgent this week.',
     weather,
-    remember: REMEMBER_LINES,
   };
 }

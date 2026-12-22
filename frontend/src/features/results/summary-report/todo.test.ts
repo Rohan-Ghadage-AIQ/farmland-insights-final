@@ -405,11 +405,9 @@ describe('buildTodoPlan: hold irrigation (heavy rain)', () => {
   const forecast = makeForecast({ advice: [holdAdvice([day(0), day(1)])] });
   const plan = buildTodoPlan(inputOf(cells, { forecast }), NOW);
 
-  it('changes the irrigation item to hold, with the date, and does it today', () => {
+  it('changes the irrigation item to hold till rain ends, and does it today', () => {
     const item = must(plan, 'irrigate');
-    expect(item.action).toBe(
-      `Hold irrigation until after the rain (Wed 2 Dec); then check the soil by hand before irrigating`,
-    );
+    expect(item.action).toBe('Hold irrigation till rain ends. Then check soil by hand.');
     expect(item.when).toBe('today');
     expect(item.whenLabel).toBe('Today');
   });

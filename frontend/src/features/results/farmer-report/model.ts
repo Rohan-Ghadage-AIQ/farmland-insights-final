@@ -56,12 +56,34 @@ export interface FarmerWeather {
   readonly unavailableText: string;
 }
 
-/** One of three plain classes on a picture map: a = best, b = middle, c = needs care. */
+/**
+ * One of three plain classes on a picture map: a = top end of each map's scale, b =
+ * middle, c = bottom end. Top means healthiest for health/water, but merely wettest
+ * (not "best") for soil.
+ */
 export type MapClass = 'a' | 'b' | 'c';
 
+/**
+ * Plant/layman one-liners per map page (health, soil, water). Shown when that page's map
+ * could not be drawn (not seen), so each page still answers its question in words.
+ */
+export interface FarmerPageInsights {
+  readonly health: readonly string[];
+  readonly soil: readonly string[];
+  readonly water: readonly string[];
+}
+
 export interface FarmerMap {
-  readonly id: 'health' | 'water' | 'change';
-  /** Radar water maps are a rough guide: they never turn the water box red. */
+  /**
+   * Which picture page this is. `soil` is the radar soil-moisture page (RSM, relative to
+   * this field's own past two years); `water` is now leaf water only (NDMI). `change` is
+   * kept in the union for compatibility: it is no longer a farmer page (see `layers.ts`).
+   */
+  readonly id: 'health' | 'soil' | 'water' | 'change';
+  /**
+   * Radar soil maps are a rough guide: they never turn the water box red. Only `soil`
+   * is drawn from radar now; health, water and change are optical.
+   */
   readonly source: 'optical' | 'radar';
   readonly title: string;
   /** The farmer's question the map answers. */
@@ -106,6 +128,12 @@ export interface FarmerMlSection {
   readonly fields: number;
   readonly crops: readonly FarmerMlCropRow[];
   readonly otherNote: boolean;
+  /**
+   * One short line when the satellite's dominant crop differs from the crop chosen in setup
+   * for checking, e.g. "You chose Cotton for checking. Satellite found Wheat in most parts.";
+   * null when they match, when no setup crop was given, or when only "Other" was found.
+   */
+  readonly compareLine: string | null;
 }
 
 export interface FarmerReportModel {
@@ -121,7 +149,21 @@ export interface FarmerReportModel {
   readonly youngCrop: boolean;
   /** At most 3. */
   readonly actions: readonly FarmerAction[];
+  /** The first (highest-priority) action, or null when no action is needed. */
+  readonly topAction: FarmerAction | null;
+  /** One-liners for the health / soil / water pages, used when a page's map is missing. */
+  readonly pageInsights: FarmerPageInsights;
+  /**
+   * The plain page-1 "next check" line, e.g. "Next check: 8 Dec 2026" (at most 12 words),
+   * or null when the summary gives neither a usable date nor a short plain text.
+   */
+  readonly nextCheckText: string | null;
+  /**
+   * The plain location line for page 1's map, e.g. "Location: 22.4936 N, 72.0047 E"
+   * (the farm bbox centre at 4 decimal places, so it can be copied into phone maps),
+   * or null when the farm has no usable coordinates.
+   */
+  readonly locationText: string | null;
   readonly nothingUrgentText: string;
   readonly weather: FarmerWeather;
-  readonly remember: readonly string[];
 }

@@ -38,6 +38,20 @@ function prediction(
   };
 }
 
+/** An ML result whose `crops[]` are the given crop names, in the given order. */
+function cropsResult(cropNames: readonly string[]): MlClusterResult {
+  return result({
+    crops: cropNames.map((crop) => ({
+      crop,
+      cropColor: '#f2d13c',
+      farms: 10,
+      areaHa: 10,
+      indices: {},
+    })),
+    predictions: [],
+  });
+}
+
 describe('buildFarmerMlSection', () => {
   it('is null without an ML result', () => {
     expect(buildFarmerMlSection(null)).toBeNull();
@@ -66,6 +80,7 @@ describe('buildFarmerMlSection', () => {
       { crop: 'Other', color: '#8a968d', farms: 6, acres: 'about 54 acres' },
     ]);
     expect(section?.otherNote).toBe(true);
+    expect(section?.compareLine).toBeNull();
   });
 
   it('does not flag the Other note when there is no Other crop', () => {
@@ -103,6 +118,38 @@ describe('buildFarmerMlSection', () => {
     ]);
     expect(section?.otherNote).toBe(true);
   });
+
+  it('has no compareLine when the setup crop matches the dominant crop', () => {
+    expect(buildFarmerMlSection(cropsResult(['Wheat', 'Cotton']), 'Wheat')?.compareLine).toBeNull();
+    expect(buildFarmerMlSection(cropsResult(['Wheat', 'Cotton']), 'wheat')?.compareLine).toBeNull();
+  });
+
+  it('compares the setup crop with the dominant satellite crop', () => {
+    const line = buildFarmerMlSection(cropsResult(['Wheat', 'Cotton']), 'Cotton')?.compareLine;
+    expect(line).toBe('You chose Cotton for checking. Satellite found Wheat in most parts.');
+    expect(line?.split(/\s+/).length).toBeLessThanOrEqual(12);
+    // "Other" never counts as the dominant crop, even when listed first.
+    expect(buildFarmerMlSection(cropsResult(['Other', 'Cotton']), 'Wheat')?.compareLine).toBe(
+      'You chose Wheat for checking. Satellite found Cotton in most parts.',
+    );
+  });
+
+  it('has no compareLine without a setup crop', () => {
+    expect(buildFarmerMlSection(cropsResult(['Wheat', 'Cotton']), null)?.compareLine).toBeNull();
+    expect(buildFarmerMlSection(cropsResult(['Wheat', 'Cotton']))?.compareLine).toBeNull();
+    expect(buildFarmerMlSection(cropsResult(['Wheat', 'Cotton']), '  ')?.compareLine).toBeNull();
+  });
+
+  it('has no compareLine when only Other was found', () => {
+    expect(buildFarmerMlSection(cropsResult(['Other']), 'Cotton')?.compareLine).toBeNull();
+  });
+
+  it('strips a parenthetical from the setup crop', () => {
+    expect(buildFarmerMlSection(cropsResult(['Wheat']), 'Cotton (Kapas)')?.compareLine).toBe(
+      'You chose Cotton for checking. Satellite found Wheat in most parts.',
+    );
+    expect(buildFarmerMlSection(cropsResult(['Wheat']), 'Wheat (Gehu)')?.compareLine).toBeNull();
+  });
 });
 
 describe('buildFarmerModel ml section', () => {
@@ -120,7 +167,7 @@ describe('buildFarmerModel ml section', () => {
     expect(ml).not.toBeNull();
     const model = buildFarmerModel(
       exampleSummaryModel,
-      { health: null, water: null, change: null },
+      { health: null, soil: null, water: null, change: null },
       ml,
     );
     expect(model.ml).toEqual(ml);
@@ -128,5 +175,17 @@ describe('buildFarmerModel ml section', () => {
 
   it('leaves the ML section null by default', () => {
     expect(buildFarmerModel(exampleSummaryModel).ml).toBeNull();
+  });
+
+  it('carries the location line alongside the ML section, null by default', () => {
+    expect(buildFarmerModel(exampleSummaryModel).locationText).toBeNull();
+    const model = buildFarmerModel(
+      exampleSummaryModel,
+      { health: null, soil: null, water: null, change: null },
+      ml,
+      'Location: 22.4936 N, 72.0047 E',
+    );
+    expect(model.locationText).toBe('Location: 22.4936 N, 72.0047 E');
+    expect(model.ml).toEqual(ml);
   });
 });

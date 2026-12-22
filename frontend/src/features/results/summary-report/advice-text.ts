@@ -36,7 +36,7 @@ const ACTION_WORDS =
 
 /** A clause that opens with an index name only describes the reading ("SWDI exceeds the trigger"). */
 const READING_CLAUSE =
-  /^(SWDI|RFDI|DPSVI|DPRVI|RVI|CSI|SAR|GDD|CRTI|RWI|NDVI|NDRE|SAVI|CMI|SPEI|SPI)\b/;
+  /^(SWDI|RFDI|DPSVI|DPRVI|RVI|CSI|SAR|GDD|CRTI|RWI|NDVI|NDRE|SAVI|CMI|SPEI|SPI|NDMI|EVI)\b/;
 
 const isDoing = (clause: string): boolean =>
   ACTION_WORDS.test(clause) && !READING_CLAUSE.test(clause);
@@ -159,7 +159,7 @@ function expandVra(text: string): string {
 }
 
 const INDEX_NAMES =
-  /\b(SWDI|RFDI|DPSVI|DPRVI|RVI|CSI|SAR|GDD|CRTI|RWI|NDVI|NDRE|SAVI|CMI|SPEI|SPI)\b/g;
+  /\b(SWDI|RFDI|DPSVI|DPRVI|RVI|CSI|SAR|GDD|CRTI|RWI|NDVI|NDRE|SAVI|CMI|SPEI|SPI|NDMI|EVI)\b/g;
 
 /** The plain job for "is the crop there?" advice (and what a mostly bare field always asks for first). */
 export const STAND_CHECK_TEXT = 'Walk the field and check how well the crop has come up';
@@ -169,14 +169,14 @@ export const isStandCheck = (action: string): boolean => action.startsWith(STAND
 
 function expandJargon(text: string): string {
   return text
-    .replace(/\bwhen MAD hits (\d+)%/gi, "when $1% of the soil's usable water is used")
+    .replace(/\bwhen MAD hits \d+%/gi, 'when much usable soil water is used')
     .replace(/\bMAD\b/g, 'the allowed water loss')
-    .replace(/\bBER\b/g, 'blossom-end rot')
+    .replace(/\bBER\b/g, 'fruit-end problem')
     .replace(/\bAWC\b/g, 'soil water holding capacity')
     .replace(/\bETc\b/g, 'crop water use')
     .replace(/\bVPD spikes?\b/gi, 'very dry air')
     .replace(/\bUAV\b/g, 'drone')
-    .replace(/\bSCN\b/g, 'soybean cyst nematode')
+    .replace(/\bSCN\b/g, 'root problem')
     .replace(/\bFolair\b/gi, 'foliar')
     .replace(/\bN-apps?\b/gi, 'nitrogen applications')
     .replace(/\bN-(\w+)/g, 'nitrogen $1')

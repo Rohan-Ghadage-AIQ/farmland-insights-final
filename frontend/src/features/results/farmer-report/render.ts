@@ -1,27 +1,50 @@
 import type { MlClusterResult } from '@/api';
 import { safeCropColor } from '../ml-crops';
 import { escapeHtml as e } from '../report-html';
-import { MAP_HEIGHT, MAP_WIDTH, fieldMapSvg, mapProjector, mlFieldsSvg } from '../report-map';
+import {
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  cropBaseOverlaySvg,
+  fieldMapSvg,
+  mapProjector,
+} from '../report-map';
 import type { MapGeometry } from '../summary-report/render-map';
-import type {
-  ActionIcon,
-  FarmerMap,
-  FarmerMlSection,
-  FarmerReportModel,
-  FarmerTone,
-} from './model';
+import type { FarmerMap, FarmerMlSection, FarmerReportModel, FarmerTone } from './model';
 
 /**
- * The picture farmer report: A4 pages. Page 1: big traffic-light boxes, the crop health and
- * water maps with acres per colour, and what to do. Optional ML page, only when the ML crop
- * section is present: small fields by crop, as a map and a list. Last page: compared with past
- * years, weather and reminders. Only fixed colours, numbers and escaped text reach the markup.
+ * The picture farmer report: five A4 pages. Page 1: header facts, the big traffic-light
+ * boxes, then the ML crop map ("What is growing where": coloured delineated fields with the
+ * thick farm boundary over terrain shading, crop-name legend, captions and the location
+ * line; no comparison line, no top-action preview). Without an ML section, page 1 shows the
+ * farm-boundary card over the terrain instead, with no crop list. Pages 2-4: crop health,
+ * soil moisture and water in the crop, each drawn over the ML crop-type fields (colours
+ * only, no labels; or plain over the farm boundary when there is no ML result) with acres
+ * per colour and plain insight lines. Page 5: weather next 7 days. There is no Remember
+ * box. Only fixed colours, numbers and escaped text reach the markup.
  */
 
 export interface FarmerRenderOptions {
   readonly geometry?: MapGeometry | undefined;
-  /** ML delineation result for the optional crop page's map; the page still lists crops without it. */
+  /**
+   * ML delineation result: its field colours draw the page 1 crop map and underlay the
+   * page 2-4 maps. Crop names on page 1 come from `model.ml` legend rows, never from the
+   * GeoJSON feature properties.
+   */
   readonly mlResult?: MlClusterResult | null | undefined;
+  /**
+   * Optional ground-shading raster (DEM picture, else RGB) drawn under the page 1 map at
+   * 0.55 opacity; the how-to-read caption is shown only when one is present.
+   */
+  readonly terrain?: {
+    readonly href: string;
+    readonly bounds: readonly [number, number, number, number];
+  } | null;
+  /**
+   * Optional projection bounds for the page 1 map (`[minLng, minLat, maxLng, maxLat]`):
+   * valid values crop an oversized terrain raster to exactly these bounds (see
+   * `cropBaseOverlaySvg`); invalid or null values keep the union fit.
+   */
+  readonly viewBounds?: readonly [number, number, number, number] | null;
 }
 
 const TONE: Readonly<Record<FarmerTone, { fill: string; soft: string }>> = {
@@ -32,21 +55,6 @@ const TONE: Readonly<Record<FarmerTone, { fill: string; soft: string }>> = {
 };
 
 const TILE_ICON = { crop: '🌱', water: '💧', weather: '⛅' } as const;
-
-const ACTION_ICON: Readonly<Record<ActionIcon, string>> = {
-  water: '💧',
-  drain: '🌊',
-  spray: '🧴',
-  feed: '🌾',
-  walk: '👣',
-  other: '📋',
-};
-
-const PRIORITY: Readonly<Record<'high' | 'medium' | 'low', { word: string; tone: FarmerTone }>> = {
-  high: { word: 'Do first', tone: 'red' },
-  medium: { word: 'Soon', tone: 'amber' },
-  low: { word: 'When you can', tone: 'grey' },
-};
 
 const STYLE = `
 @page { size: A4; margin: 0; }
@@ -74,6 +82,7 @@ h2 { font-size: 15pt; margin: 0 0 2.5mm; }
 .card h3 { margin: 0; font-size: 14pt; }
 .card .q { margin: 0 0 2mm; font-size: 10.5pt; color: #4b6166; }
 .card svg { width: 100%; height: auto; display: block; }
+.card.ml-card svg { width: auto; height: 74mm; max-width: 100%; margin: 0 auto; }
 .maps.one .body { display: flex; gap: 5mm; align-items: center; }
 .maps.one svg { width: 105mm; flex: none; }
 .legend { list-style: none; margin: 2mm 0 0; padding: 0; }
@@ -84,6 +93,7 @@ h2 { font-size: 15pt; margin: 0 0 2.5mm; }
 .bar span { display: block; height: 100%; }
 .amt { font-weight: 700; }
 .note { font-size: 9.5pt; color: #4b6166; margin: 1.5mm 0 0; }
+.insights p { margin: 2mm 0 0; font-size: 11.5pt; }
 .jobs { display: flex; flex-direction: column; gap: 2.5mm; }
 .job { display: grid; grid-template-columns: 12mm 1fr auto; gap: 3mm; align-items: center;
   border-left: 6px solid; border-radius: 2mm; padding: 2.5mm 3mm; background: #f6f9f9; }
@@ -101,8 +111,6 @@ h2 { font-size: 15pt; margin: 0 0 2.5mm; }
 ul.advice { margin: 3mm 0 0; padding-left: 6mm; font-size: 12pt; }
 ul.advice li { margin-bottom: 1.5mm; }
 .frost { margin: 3mm 0 0; padding: 2.5mm 4mm; border-radius: 2mm; background: #e6f0fa; border-left: 6px solid #2f6fa8; font-weight: 700; }
-.remember { border: 2px solid #10272b; border-radius: 3mm; padding: 3mm 5mm; }
-.remember ol { margin: 0; padding-left: 6mm; font-size: 12pt; }
 .foot { margin-top: auto; font-size: 9pt; color: #4b6166; }
 @media print { html, body { background: #fff; } .page { margin: 0; } }
 `;
@@ -115,13 +123,13 @@ function headerBlock(m: FarmerReportModel): string {
     .filter((x): x is string => x !== null)
     .join(' · ');
   const line2 = [
-    h.picture === null ? null : `Satellite picture: ${h.picture}`,
+    h.picture === null ? null : `Last clear photo: ${h.picture}`,
     h.reportDate === null ? null : `Report: ${h.reportDate}`,
   ]
     .filter((x): x is string => x !== null)
     .join(' · ');
   return (
-    `<header class="head"><h1>${e(h.crop === null ? h.title : `${h.title}: ${h.crop}`)}</h1>` +
+    `<header class="head"><h1>${e(h.title)}</h1>` +
     (line1 === '' ? '' : `<p>${e(line1)}</p>`) +
     (line2 === '' ? '' : `<p>${e(line2)}</p>`) +
     `</header>`
@@ -143,8 +151,9 @@ function tilesBlock(m: FarmerReportModel): string {
   return `<section class="tiles" aria-label="Field at a glance">${tiles}</section>`;
 }
 
-function markersSvg(map: FarmerMap, geometry: MapGeometry): string {
-  const project = mapProjector(geometry.cells, geometry.farm);
+type Project = (longitude: number, latitude: number) => readonly [number, number];
+
+function markersOn(map: FarmerMap, project: Project | null): string {
   if (project === null) return '';
   return map.markers
     .map(({ text, centroid: [lng, lat] }) => {
@@ -160,20 +169,42 @@ function markersSvg(map: FarmerMap, geometry: MapGeometry): string {
     .join('');
 }
 
-function mapSvg(map: FarmerMap, geometry: MapGeometry | undefined): string | null {
+/**
+ * The map for one picture page. With ML crop fields it is drawn over the crop-type basemap
+ * (`cropBaseOverlaySvg`: crop colours underneath, this page's cell colours on top, thick farm
+ * outline over everything); without them it is the plain cell map (`fieldMapSvg`).
+ */
+function mapSvg(
+  map: FarmerMap,
+  geometry: MapGeometry | undefined,
+  mlFeatures: readonly Readonly<Record<string, unknown>>[],
+): string | null {
   if (geometry === undefined || geometry.cells.length === 0) return null;
   const fills = new Map(map.legend.map((l) => [l.cls, l.fill]));
+  const cellFillOf = (cell: MapGeometry['cells'][number]): string | null => {
+    const cls = map.cells[String(cell.properties.grid_id)];
+    return cls === undefined ? null : (fills.get(cls) ?? null);
+  };
+  if (mlFeatures.length > 0) {
+    const svg = cropBaseOverlaySvg({
+      mlFeatures,
+      mlFillOf: mlFeatureFill,
+      cells: geometry.cells,
+      cellFillOf,
+      farm: geometry.farm,
+      label: `${map.title} map of the field over the crop fields. North is up.`,
+      markers: (project) => markersOn(map, project),
+    });
+    if (svg !== null) return svg;
+  }
   const svg = fieldMapSvg({
     cells: geometry.cells,
     farm: geometry.farm,
-    fillOf: (cell) => {
-      const cls = map.cells[String(cell.properties.grid_id)];
-      return cls === undefined ? null : (fills.get(cls) ?? null);
-    },
+    fillOf: cellFillOf,
     label: e(`${map.title} map of the field. North is up.`),
   });
   if (svg === null) return null;
-  const overlay = markersSvg(map, geometry);
+  const overlay = markersOn(map, mapProjector(geometry.cells, geometry.farm));
   return overlay === ''
     ? svg
     : svg.replace(/<\/svg>$/, `<g aria-hidden="true">${overlay}</g></svg>`);
@@ -185,7 +216,7 @@ function legendBlock(map: FarmerMap): string {
       const pct = Math.round(l.share * 100);
       return (
         `<li><span class="sw" style="background:${l.fill}"></span><span>${e(l.word)}</span>` +
-        `<span class="amt">${e(l.acres ?? `${String(pct)}%`)}</span>` +
+        `<span class="amt">${e(l.acres ?? 'part of field')}</span>` +
         `<span class="bar"><span style="width:${String(pct)}%;background:${l.fill}"></span></span></li>`
       );
     })
@@ -194,39 +225,155 @@ function legendBlock(map: FarmerMap): string {
   const unseenRow =
     unseen < 0.005
       ? ''
-      : `<li><span class="sw nodata"></span><span>${e('Not seen (cloud)')}</span><span class="amt">${e(map.unseenAcres ?? `${String(Math.round(unseen * 100))}%`)}</span></li>`;
+      : `<li><span class="sw nodata"></span><span>${e('Not seen (cloud)')}</span><span class="amt">${e(map.unseenAcres ?? 'some part')}</span></li>`;
   return `<ul class="legend">${rows}${unseenRow}</ul>`;
 }
 
-function mapCard(map: FarmerMap, geometry: MapGeometry | undefined): string {
-  const svg = mapSvg(map, geometry);
-  if (svg === null) return '';
-  return (
-    `<article class="card map-${map.id}"><h3>${e(map.title)}</h3><p class="q">${e(map.question)}</p>` +
-    `<div class="body">${svg}<div>${legendBlock(map)}<p class="note">${e(map.note)}</p></div></div></article>`
-  );
+type PicturePageId = 'health' | 'soil' | 'water';
+
+const PAGE_TITLES: Readonly<Record<PicturePageId, string>> = {
+  health: 'Crop health',
+  soil: 'Soil moisture',
+  water: 'Water in crop',
+};
+
+const PAGE_MISSING: Readonly<Record<PicturePageId, string>> = {
+  health: 'No clear crop picture this time (cloud, or field too small). Walk the field to check.',
+  soil: 'Satellite could not check soil wetness clearly. Check by hand.',
+  water: 'Satellite could not see leaf water clearly.',
+};
+
+/** Up to 3 plain insight lines for a picture page, each its own paragraph. */
+function insightsBlock(lines: readonly string[] | undefined): string {
+  const shown = (lines ?? []).filter((line) => line !== '').slice(0, 3);
+  if (shown.length === 0) return '';
+  return `<div class="insights">${shown.map((line) => `<p>${e(line)}</p>`).join('')}</div>`;
 }
 
-function mapsBlock(maps: readonly FarmerMap[], geometry: MapGeometry | undefined): string {
-  const cards = maps.map((m) => mapCard(m, geometry)).filter((c) => c !== '');
-  if (cards.length === 0) return '';
-  return `<section class="maps${cards.length === 1 ? ' one' : ''}">${cards.join('')}</section>`;
+/**
+ * One picture page (health, soil or water): its title and question, the map with its legend
+ * and the how-to-read note, and the page's insight lines. When the map could not be drawn the
+ * page still answers in words: the not-seen text plus any insight lines.
+ */
+function picturePage(
+  id: PicturePageId,
+  map: FarmerMap | undefined,
+  geometry: MapGeometry | undefined,
+  mlFeatures: readonly Readonly<Record<string, unknown>>[],
+  insights: readonly string[] | undefined,
+): string {
+  const title = map?.title ?? PAGE_TITLES[id];
+  const insightsHtml = insightsBlock(insights);
+  if (map === undefined) {
+    return (
+      `<section class="page"><section><h2>${e(title)}</h2>` +
+      `<p class="missing">${e(PAGE_MISSING[id])}</p>${insightsHtml}</section></section>`
+    );
+  }
+  const svg = mapSvg(map, geometry, mlFeatures);
+  const mapHtml =
+    svg === null
+      ? `<p class="missing">${e(PAGE_MISSING[id])}</p>`
+      : `<section class="maps one"><article class="card map-${map.id}">` +
+        `<p class="q">${e(map.question)}</p>` +
+        `<div class="body">${svg}<div>${legendBlock(map)}<p class="note">${e(map.note)}</p></div></div></article>` +
+        '<p class="note">Dark line shows your farm boundary. Grey stripes mean the satellite could not see that part.</p></section>';
+  return `<section class="page"><section><h2>${e(title)}</h2>${mapHtml}${insightsHtml}</section></section>`;
 }
 
-function actionsBlock(m: FarmerReportModel): string {
-  if (m.actions.length === 0) return `<p class="calm">✅ ${e(m.nothingUrgentText)}</p>`;
-  const jobs = m.actions
-    .map((a) => {
-      const p = PRIORITY[a.priority];
-      const c = TONE[p.tone].fill;
+/** The farm's location line (e.g. "Location: 22.4936 N, 72.0047 E"), or '' when none. */
+function locationLine(m: FarmerReportModel): string {
+  const text: string | null = m.locationText ?? null;
+  return text === null || text === '' ? '' : `<p class="note">${e(text)}</p>`;
+}
+
+/**
+ * Page 1's crop legend: a swatch, the satellite crop name and its part count and acres
+ * ("28 parts · about 98 acres"), in model order (already "Other" last). No comparison
+ * line is ever drawn from the ML section.
+ */
+function mlLegendBlock(ml: FarmerMlSection): string {
+  const rows = ml.crops
+    .map((row) => {
+      const count = `${String(row.farms)} ${row.farms === 1 ? 'part' : 'parts'}`;
+      const right = row.acres === null || row.acres === '' ? count : `${count} · ${row.acres}`;
       return (
-        `<div class="job" style="border-left-color:${c}"><span class="ji" aria-hidden="true">${ACTION_ICON[a.icon]}</span>` +
-        `<div><div class="what">${e(a.what)}</div><div class="where">📍 ${e(a.where)}</div></div>` +
-        `<div class="when"><span class="prio" style="color:${c}">● ${e(p.word)}</span>${e(a.byWhen)}</div></div>`
+        `<li><span class="sw" style="background:${safeCropColor(row.color)}"></span>` +
+        `<span>${e(row.crop)}</span><span class="amt">${e(right)}</span></li>`
       );
     })
     .join('');
-  return `<div class="jobs">${jobs}</div>`;
+  return `<ul class="legend">${rows}</ul>`;
+}
+
+/**
+ * Page 1 without an ML section: the whole-farm boundary over the terrain shading (when
+ * given), with the same captions and location line as the ML map, and no crop list.
+ * Only the location line remains when no map can be drawn.
+ */
+function farmBoundaryCard(m: FarmerReportModel, options: FarmerRenderOptions): string {
+  const terrain = options.terrain ?? null;
+  const svg = cropBaseOverlaySvg({
+    farm: options.geometry?.farm ?? null,
+    background: terrain,
+    viewBounds: options.viewBounds ?? null,
+    label: 'Map of your whole farm. North is up.',
+  });
+  const location = locationLine(m);
+  if (svg === null) return location;
+  const terrainCaption =
+    terrain === null
+      ? ''
+      : `<p class="note">${e('Ground shading shows high and low land. Low parts may collect water.')}</p>`;
+  return (
+    `<article class="card farm-boundary-card">${svg}` +
+    `<p class="note">${e('Thick dark line shows your whole farm.')}</p>` +
+    terrainCaption +
+    location +
+    `</article>`
+  );
+}
+
+/**
+ * Page 1's ML crop block (or the farm-boundary fallback when there is no ML section):
+ * "What is growing where", the parts intro, the coloured delineated fields over the
+ * terrain with the thick farm boundary, the captions and location line, then the
+ * crop-name legend and the "Other" note. `ml.compareLine` is deliberately never
+ * rendered, and there is no top-action preview or status sentence on page 1.
+ */
+function mlBlock(m: FarmerReportModel, options: FarmerRenderOptions): string {
+  // Null (or a model built before the field existed) falls back to the boundary card.
+  const ml: FarmerMlSection | null = m.ml ?? null;
+  if (ml === null) return farmBoundaryCard(m, options);
+  const features = options.mlResult?.geojson.features ?? [];
+  const terrain = options.terrain ?? null;
+  const svg = cropBaseOverlaySvg({
+    mlFeatures: features,
+    mlFillOf: mlFeatureFill,
+    farm: options.geometry?.farm ?? null,
+    background: terrain,
+    viewBounds: options.viewBounds ?? null,
+    label: 'Map of small fields by crop. North is up.',
+  });
+  const mapCard = svg === null ? '' : `<article class="card ml-card">${svg}</article>`;
+  const intro =
+    ml.fields === 1
+      ? 'The satellite split your farm into 1 part.'
+      : `The satellite split your farm into ${String(ml.fields)} parts.`;
+  const captions =
+    svg === null
+      ? ''
+      : `<p class="note">${e('Thick dark line shows your whole farm.')}</p>` +
+        (terrain === null
+          ? ''
+          : `<p class="note">${e('Ground shading shows high and low land. Low parts may collect water.')}</p>`);
+  const otherNote = ml.otherNote
+    ? `<p class="note">${e('Other means a rare crop the satellite cannot name clearly.')}</p>`
+    : '';
+  return (
+    `<section><h2>What is growing where</h2><p>${e(intro)}</p>` +
+    `${mapCard}${captions}${locationLine(m)}${mlLegendBlock(ml)}${otherNote}</section>`
+  );
 }
 
 const ML_HEX_FILL = /^#[0-9A-Fa-f]{3,8}$/;
@@ -243,42 +390,12 @@ function mlFeatureFill(feature: Readonly<Record<string, unknown>>): string | nul
   return typeof crop === 'string' && crop !== '' ? crop : null;
 }
 
-function mlPageBlock(m: FarmerReportModel, options: FarmerRenderOptions): string {
-  // Null (or a model built before the field existed) draws no ML page, leaving the
-  // rest of the report byte-identical.
-  const ml: FarmerMlSection | null = m.ml ?? null;
-  if (ml === null) return '';
-  const features = options.mlResult?.geojson.features ?? [];
-  const svg = mlFieldsSvg(features, mlFeatureFill, e('Map of small fields by crop'));
-  const mapCard = svg === null ? '' : `<article class="card">${svg}</article>`;
-  const intro =
-    ml.fields === 1
-      ? 'The satellite split your field into 1 small field.'
-      : `The satellite split your field into ${String(ml.fields)} small fields.`;
-  const rows = ml.crops
-    .map((row) => {
-      const count = `${String(row.farms)} small field${row.farms === 1 ? '' : 's'}`;
-      const right = row.acres === null || row.acres === '' ? count : `${count} · ${row.acres}`;
-      return (
-        `<li><span class="sw" style="background:${safeCropColor(row.color)}"></span>` +
-        `<span>${e(row.crop)}</span><span class="amt">${e(right)}</span></li>`
-      );
-    })
-    .join('');
-  const note = ml.otherNote
-    ? `<p class="note">${e('Other means a rare crop the satellite cannot name clearly.')}</p>`
-    : '';
-  return (
-    `<section class="page"><section><h2>What is growing where</h2><p>${e(intro)}</p>` +
-    `${mapCard}<ul class="legend">${rows}</ul>${note}</section></section>`
-  );
-}
-
 const num = (n: number | null): string => (n === null ? '–' : String(n));
 
 function weatherBlock(m: FarmerReportModel): string {
   const w = m.weather;
-  if (!w.available) return `<p>${e(w.unavailableText)}</p>`;
+  const frost = w.frost ? `<p class="frost">${e(w.frost)}</p>` : '';
+  if (!w.available) return `<p>${e(w.unavailableText)}</p>${frost}`;
   const days = w.days
     .map((d) => {
       const rainy = d.rainMm !== null && d.rainMm >= 1;
@@ -293,40 +410,54 @@ function weatherBlock(m: FarmerReportModel): string {
     .join('');
   const advice = w.advice.map((line) => `<li>${e(line)}</li>`).join('');
   return (
-    `<div class="days">${days}</div>` + (advice === '' ? '' : `<ul class="advice">${advice}</ul>`)
+    `<div class="days">${days}</div>` +
+    (advice === '' ? '' : `<ul class="advice">${advice}</ul>`) +
+    frost
   );
 }
 
 /**
- * A self-contained, print-ready picture report: page 1 (status and actions), the optional ML
- * crop page, then the weather page. Two A4 pages when there is no ML section, three with one.
+ * A self-contained, print-ready picture report in five A4 pages: (1) header facts, traffic
+ * lights and the ML crop map (or the farm-boundary card without an ML section);
+ * (2) crop health, (3) soil moisture and (4) water in the crop, each over the ML crop-type
+ * fields (colours only, or the plain farm boundary without an ML result) with plain insight
+ * lines; (5) weather. Satellite crop names appear only in the page 1 legend; there is no
+ * setup-crop comparison line and no Remember box. The "change" map is no longer a page:
+ * its insight lives in the health lines.
  */
 export function renderFarmerHtml(m: FarmerReportModel, options: FarmerRenderOptions = {}): string {
-  const today = m.maps.filter((x) => x.id !== 'change');
-  const change = m.maps.filter((x) => x.id === 'change');
-  const missing = m.cropUnseen
-    ? `<p class="missing">${e('Crop health map: no clear crop picture this time (cloud, or field too small). Walk the field to check.')}</p>`
-    : '';
-  const todayMaps = missing + mapsBlock(today, options.geometry);
-  const changeMaps = mapsBlock(change, options.geometry);
-  const page1 =
-    `<section class="page">${headerBlock(m)}${tilesBlock(m)}` +
-    (todayMaps === '' ? '' : `<section><h2>Your field today</h2>${todayMaps}</section>`) +
-    `<section><h2>What to do this week</h2>${actionsBlock(m)}</section></section>`;
-  const mlPage = mlPageBlock(m, options);
-  const remember = m.remember.map((line) => `<li>${e(line)}</li>`).join('');
-  const page2 =
+  const mlFeatures = options.mlResult?.geojson.features ?? [];
+  const mapOf = (id: PicturePageId): FarmerMap | undefined => m.maps.find((x) => x.id === id);
+  const insights = m.pageInsights;
+  const page1 = `<section class="page">${headerBlock(m)}${tilesBlock(m)}${mlBlock(m, options)}</section>`;
+  const healthPage = picturePage(
+    'health',
+    mapOf('health'),
+    options.geometry,
+    mlFeatures,
+    insights.health,
+  );
+  const soilPage = picturePage('soil', mapOf('soil'), options.geometry, mlFeatures, insights.soil);
+  const waterPage = picturePage(
+    'water',
+    mapOf('water'),
+    options.geometry,
+    mlFeatures,
+    insights.water,
+  );
+  // Null/empty (or a model built before the field existed) draws no next-check line.
+  const nextCheckText: string | null = m.nextCheckText ?? null;
+  const nextCheck =
+    nextCheckText === null || nextCheckText === '' ? '' : `<p class="note">${e(nextCheckText)}</p>`;
+  const weatherPage =
     `<section class="page">` +
-    (changeMaps === ''
-      ? ''
-      : `<section><h2>Better or worse than usual?</h2>${changeMaps}</section>`) +
     `<section><h2>Weather next 7 days</h2>${weatherBlock(m)}</section>` +
-    `<section class="remember"><h2>Remember</h2><ol>${remember}</ol></section>` +
+    nextCheck +
     `<p class="foot">${e('Colours come from satellite pictures. Grey striped squares were hidden by cloud.')}</p></section>`;
   return (
     '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-    `<title>${e(`Farmer report: ${m.header.crop ?? m.header.title}`)}</title>` +
-    `<style>${STYLE}</style></head><body>${page1}${mlPage}${page2}</body></html>`
+    `<title>${e(`Farmer report: ${m.header.title}`)}</title>` +
+    `<style>${STYLE}</style></head><body>${page1}${healthPage}${soilPage}${waterPage}${weatherPage}</body></html>`
   );
 }

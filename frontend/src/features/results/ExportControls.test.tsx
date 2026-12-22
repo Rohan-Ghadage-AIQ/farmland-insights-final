@@ -479,7 +479,7 @@ describe('ExportControls', () => {
   });
 
   describe('farmer report', () => {
-    it('sits after the summary, describes itself and downloads a 2-page PDF file', async () => {
+    it('sits after the summary, describes itself and downloads a 5-page PDF file', async () => {
       const user = userEvent.setup();
       const anchors: string[] = [];
       vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
@@ -509,7 +509,7 @@ describe('ExportControls', () => {
         summary.compareDocumentPosition(farmer) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       expect(farmer).toHaveAccessibleDescription(
-        'Simple 2-page report for the farmer: field condition, what to do, weather. Downloads as a PDF.',
+        'Simple farmer report: farm boundary, crops, field condition, what to do and weather. Downloads as a PDF.',
       );
       await user.click(farmer);
       await vi.waitFor(() => {
@@ -518,11 +518,84 @@ describe('ExportControls', () => {
       const [blob] = createObjectUrl.mock.calls[0] as [Blob];
       expect(blob.type).toBe('application/pdf');
       const html = renderPdfCalls[0]?.html ?? '';
-      expect(html.match(/class="page"/g)).toHaveLength(2);
-      expect(html).toContain('1800-180-1551');
-      expect(html).toContain('<h1>My Field: Wheat</h1>');
+      expect(html.match(/class="page"/g)).toHaveLength(5);
+      expect(html).not.toContain('1800-180-1551');
+      expect(html).not.toContain('Remember');
+      expect(html).toContain('<h1>My Field</h1>');
+      expect(html).toContain('<title>Farmer report: My Field</title>');
       expect(anchors).toEqual(['farmland-farmer-report-2024-01-01_to_2024-02-15.pdf']);
       expect(await screen.findByText('Farmer report downloaded')).toBeInTheDocument();
+    });
+
+    // A farmer download clicked while the ML run is still in flight waits for it (via the
+    // panel's `awaitMlResult`), so the farmer report is built with the fresh result (its
+    // crop map and legend on page 1, its colours underlaying pages 2-4, but never the
+    // setup-crop comparison line) instead of being silently omitted; the farmer button
+    // shows the wait under its own label.
+    it('waits for an in-flight ML run before building the farmer report, with the crop legend and no comparison line', async () => {
+      const user = userEvent.setup();
+      let resolveMl: (result: MlClusterResult) => void = () => undefined;
+      const mlPromise = new Promise<MlClusterResult>((resolve) => {
+        resolveMl = resolve;
+      });
+      const awaitMlResult = vi.fn(() => mlPromise);
+      const mlWithCrops: MlClusterResult = {
+        ...ML_RESULT,
+        crops: [
+          {
+            crop: 'Sorghum',
+            cropColor: '#aa0000',
+            farms: 1,
+            areaHa: 1,
+            indices: { NDVI_peak: 0.82 },
+          },
+        ],
+      };
+      const request: FarmAnalysisRequest = {
+        farm_geojson: { type: 'FeatureCollection', features: [] },
+        start_date: '2024-01-01',
+        end_date: '2024-02-15',
+        crop_category: 'cereals_c3_temperate',
+        grid_size: 50,
+      };
+      render(
+        <ExportControls
+          response={response}
+          cells={cells}
+          mlResult={null}
+          awaitMlResult={awaitMlResult}
+          report={{ request, cropName: 'Wheat', farm: ML_FARM }}
+        />,
+      );
+      await user.click(screen.getByRole('button', { name: 'Download farmer report (PDF)' }));
+
+      await vi.waitFor(() => {
+        expect(awaitMlResult).toHaveBeenCalledTimes(1);
+      });
+      expect(renderPdfCalls).toEqual([]);
+      expect(
+        screen.getByRole('button', { name: 'Waiting for crop identification…' }),
+      ).toBeInTheDocument();
+      // The full-report button keeps its own label: the farmer wait is separate.
+      expect(
+        screen.getByRole('button', { name: 'Download full report (PDF)' }),
+      ).toBeInTheDocument();
+
+      resolveMl(mlWithCrops);
+
+      await vi.waitFor(() => {
+        expect(renderPdfCalls).toHaveLength(1);
+      });
+      const html = renderPdfCalls[0]?.html ?? '';
+      // Satellite crop names appear in the page 1 legend; the setup-crop comparison
+      // line ("You chose …") never does, even though a setup crop was given.
+      expect(html).toContain('What is growing where');
+      expect(html).toContain('Sorghum');
+      expect(html).not.toContain('You chose');
+      expect(html).not.toContain('1800-180-1551');
+      expect(html).not.toContain('Remember');
+      expect(html.match(/class="page"/g)).toHaveLength(5);
+      expect(await screen.findByRole('status')).toHaveTextContent(/farmer report downloaded/i);
     });
   });
 

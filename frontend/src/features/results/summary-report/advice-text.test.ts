@@ -185,11 +185,14 @@ describe('plainActionText', () => {
     );
   });
 
-  it('spells out MAD, BER, AWC and ETc', () => {
+  it('spells out MAD, BER, SCN, AWC and ETc', () => {
     expect(plainActionText('Irrigate when MAD hits 50%')).toBe(
-      "Irrigate when 50% of the soil's usable water is used",
+      'Irrigate when much usable soil water is used',
     );
-    expect(plainActionText('Check for BER on fruit')).toBe('Check for blossom-end rot on fruit');
+    expect(plainActionText('Check for BER on fruit')).toBe('Check for fruit-end problem on fruit');
+    expect(plainActionText('Scout for SCN in the roots')).toBe(
+      'Scout for root problem in the roots',
+    );
     expect(plainActionText('Assess AWC at the root zone')).toBe(
       'Assess soil water holding capacity at the root zone',
     );
@@ -209,9 +212,23 @@ describe('plainActionText', () => {
     );
   });
 
+  it('replaces NDMI and EVI like the other indices, and drops clauses that only open with them', () => {
+    expect(plainActionText('Check NDMI for the zone')).toBe(
+      'Check the satellite reading for the zone',
+    );
+    expect(plainActionText('Check EVI for the zone')).toBe(
+      'Check the satellite reading for the zone',
+    );
+    expect(plainActionText('NDMI is falling; irrigate 25mm to rescue wilted zones')).toBe(
+      'Irrigate 25 mm to rescue wilted zones',
+    );
+    expect(plainActionText('EVI is low; check for crop stress')).toBe('Check for crop stress');
+  });
+
   it('never prints an index name or the other platform', () => {
     const out = plainActionText('Check SAR and NDVI for the zone');
     expect(out).not.toMatch(/SAR|NDVI/);
+    expect(plainActionText('Check NDMI and EVI for the zone')).not.toMatch(/NDMI|EVI/);
     expect(out.toLowerCase()).not.toContain('farmonaut');
   });
 

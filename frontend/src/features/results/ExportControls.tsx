@@ -128,6 +128,7 @@ export function ExportControls({
   const [waitingForMl, setWaitingForMl] = useState(false);
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [farmerBusy, setFarmerBusy] = useState(false);
+  const [farmerWaitingForMl, setFarmerWaitingForMl] = useState(false);
   const [mlBusy, setMlBusy] = useState(false);
   const [mlLine, setMlLine] = useState<string | null>(null);
   const [inlineNotice, setInlineNotice] = useState<Notice | null>(null);
@@ -307,6 +308,9 @@ export function ExportControls({
   /** The farmer report draws its own simple map too, so there is nothing to capture. */
   const exportFarmer = async (): Promise<void> => {
     setFarmerBusy(true);
+    // Separate from `waitingForMl` (which drives the full-report button label): only the
+    // farmer button shows the wait while a download clicked mid-run awaits identification.
+    setFarmerWaitingForMl(mlResult == null && awaitMlResult !== undefined);
     setInlineNotice(null);
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
@@ -314,7 +318,15 @@ export function ExportControls({
     const generatedAt = new Date();
     const filename = farmerReportFilename(report?.request, generatedAt);
     try {
-      await downloadReportPdf(buildFarmerReport(reportInput(generatedAt)), filename);
+      // Same mid-run wait as the summary/full report: a farmer download clicked while
+      // identification is still running waits for it, so its ML page appears; a
+      // failed/superseded run resolves `null` and the report downloads without it.
+      const effectiveMl = await resolveMlResult();
+      setFarmerWaitingForMl(false);
+      await downloadReportPdf(
+        buildFarmerReport(reportInput(generatedAt, undefined, undefined, effectiveMl)),
+        filename,
+      );
       notify({ tone: 'success', title: 'Farmer report downloaded', description: filename });
     } catch {
       notify({
@@ -323,6 +335,7 @@ export function ExportControls({
         description: RETRY_HINT,
       });
     } finally {
+      setFarmerWaitingForMl(false);
       setFarmerBusy(false);
     }
   };
@@ -410,7 +423,7 @@ export function ExportControls({
 
       <DownloadRow
         descriptionId="download-farmer-hint"
-        description="Simple 2-page report for the farmer: field condition, what to do, weather. Downloads as a PDF."
+        description="Simple farmer report: farm boundary, crops, field condition, what to do and weather. Downloads as a PDF."
       >
         <Button
           variant="secondary"
@@ -422,7 +435,11 @@ export function ExportControls({
             void exportFarmer();
           }}
         >
-          {farmerBusy ? 'Preparing farmer report…' : 'Download farmer report (PDF)'}
+          {farmerWaitingForMl
+            ? 'Waiting for crop identification…'
+            : farmerBusy
+              ? 'Preparing farmer report…'
+              : 'Download farmer report (PDF)'}
         </Button>
       </DownloadRow>
 
